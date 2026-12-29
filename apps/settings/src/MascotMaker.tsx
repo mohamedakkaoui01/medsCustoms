@@ -5,13 +5,8 @@ import {
   mascotCorrection,
   mascotInstructions,
   mascotMakers,
-  openMascotGallery,
-  publishedMascot,
-  publishMascot,
   readMascot,
-  unpublishMascot,
   type MadeMascot,
-  type MascotPlace,
   type MascotDesign,
   type MascotMaker as Maker,
   type MascotProblem,
@@ -19,10 +14,9 @@ import {
 import { Segmented } from "./controls";
 import type { Texts } from "./i18n";
 import { MascotPreview } from "./MascotPreview";
-import { SettingIcon } from "./visuals";
 
 /** Where something was asked: its answer is shown there. */
-type Spot = "make" | "gallery" | "paste";
+type Spot = "make" | "paste";
 type Copied = "instructions" | "mascot" | "correction";
 const NAMES: Record<Maker, string> = { claude: "Claude Code", codex: "Codex" };
 
@@ -59,9 +53,6 @@ export function MascotMaker({
     null,
   );
   const [used, setUsed] = useState("");
-  const [removing, setRemoving] = useState(false);
-  const [place, setPlace] = useState<MascotPlace | null>(null);
-  const [sending, setSending] = useState(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -120,43 +111,6 @@ export function MascotMaker({
     const timer = setTimeout(() => setCopied(null), 2500);
     return () => clearTimeout(timer);
   }, [copied]);
-  useEffect(() => {
-    if (!removing) return;
-    const timer = setTimeout(() => setRemoving(false), 4000);
-    return () => clearTimeout(timer);
-  }, [removing]);
-  useEffect(() => {
-    setPlace(null);
-    setRemoving(false);
-    if (!saved) return;
-    let current = true;
-    publishedMascot(saved).then(
-      (found) => {
-        if (current) setPlace(found);
-      },
-      () => {},
-    );
-    return () => {
-      current = false;
-    };
-  }, [saved]);
-  // An answer can come when another mascot is already in use: it is not about that one.
-  const inUse = useRef("");
-  inUse.current = JSON.stringify(saved);
-  const send = async (change: Promise<MascotPlace | void>) => {
-    const about = inUse.current;
-    setProblem(null);
-    setRemoving(false);
-    setSending(true);
-    try {
-      const next = await change;
-      if (mounted.current && inUse.current === about) setPlace(next ?? null);
-    } catch (error) {
-      if (mounted.current && inUse.current === about)
-        fail("gallery", error, "gallery");
-    }
-    if (mounted.current) setSending(false);
-  };
   const create = async (next: number) => {
     if (!wanted || working) return;
     setVersion(next);
@@ -222,13 +176,6 @@ export function MascotMaker({
       </p>
     ) : null;
 
-  const placed = place?.status
-    ? {
-        pending: t.mascotReviewing,
-        approved: t.mascotPublished,
-        rejected: t.mascotRejected,
-      }[place.status]
-    : "";
 
   return (
     <div className="mascot-maker">
@@ -336,67 +283,6 @@ export function MascotMaker({
           </div>
         </div>
       ) : null}
-      {false && (<><div className="mascot-maker-row mascot-maker-gallery">
-        {saved && !place ? (
-          <button
-            type="button"
-            className="push"
-            disabled={sending || working}
-            data-busy={sending || undefined}
-            onClick={() => void send(publishMascot(saved))}
-          >
-            <span className={sending ? "shimmer-text" : undefined}>
-              {sending
-                ? t.mascotWait
-                : t.mascotPublish.replace("{name}", saved.name)}
-            </span>
-          </button>
-        ) : null}
-        {placed ? (
-          <span role="status" data-status={place?.status}>
-            {placed.replace("{name}", saved?.name ?? "")}
-          </span>
-        ) : null}
-        {place?.status === "approved" ? (
-          <button
-            type="button"
-            className="push push-web"
-            onClick={() => void openMascotGallery(place.id)}
-          >
-            {t.mascotPublishedView}
-            <SettingIcon name="external" size={12} />
-          </button>
-        ) : null}
-        {place?.mine && place.status !== "rejected" ? (
-          <button
-            type="button"
-            className={removing ? "push push-danger" : "push"}
-            disabled={sending}
-            data-busy={sending || undefined}
-            onClick={() => {
-              if (removing) void send(unpublishMascot(place.id));
-              else setRemoving(true);
-            }}
-          >
-            <span
-              aria-live="polite"
-              className={sending ? "shimmer-text" : undefined}
-            >
-              {sending
-                ? t.mascotWait
-                : removing
-                  ? t.mascotRemoveSure
-                  : t.mascotPublishedRemove}
-            </span>
-          </button>
-        ) : null}
-      </div>
-      {problemAt("gallery")}
-      {saved && !place ? <p>{t.mascotPublishHint}</p> : null}
-      {place?.status === "rejected" && place.feedback ? (
-        <p dir="auto">{place.feedback}</p>
-      ) : null}
-      </>)}
       <details open={makers?.length === 0 || undefined}>
         <summary>{t.mascotMakeOther}</summary>
         <div>
