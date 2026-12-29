@@ -1,0 +1,53 @@
+{
+    "$schema":  "https://schema.tauri.app/config/2",
+    "productName":  "medsCustoms",
+    "identifier":  "app.medscustoms.settings",
+    "build":  {
+                  "frontendDist":  "../dist",
+                  "devUrl":  "http://localhost:1420",
+                  "beforeDevCommand":  "pnpm dev",
+                  "beforeBuildCommand":  "pnpm build"
+              },
+    "app":  {
+                "windows":  [
+                                {
+                                    "label":  "main",
+                                    "create":  false,
+                                    "title":  "medsCustoms",
+                                    "width":  897,
+                                    "height":  644,
+                                    "minWidth":  680,
+                                    "minHeight":  480,
+                                    "resizable":  true,
+                                    "maximizable":  true,
+                                    "decorations":  false,
+                                    "transparent":  true,
+                                    "shadow":  true,
+                                    "center":  true,
+                                    "windowEffects":  {
+                                                          "effects":  [
+                                                                          "acrylic"
+                                                                      ]
+                                                      }
+                                }
+                            ],
+                "security":  {
+                                 "csp":  "default-src \u0027self\u0027; style-src \u0027self\u0027 \u0027unsafe-inline\u0027; img-src \u0027self\u0027 data:; font-src \u0027self\u0027 data:"
+                             }
+            },
+    "bundle":  {
+                   "active":  false,
+                   "icon":  [
+                                "icons/icon.ico"
+                            ]
+               },
+    "plugins":  {
+                    "deep-link":  {
+                                      "desktop":  {
+                                                      "schemes":  [
+                                                                      "medscustoms"
+                                                                  ]
+                                                  }
+                                  }
+                }
+}
