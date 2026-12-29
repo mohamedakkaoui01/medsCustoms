@@ -1,0 +1,131 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/settings/pnpm-lock.yaml
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify version and update endpoint
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cargo metadata failed' }
+          $version = ($meta.packages | Where-Object name -eq 'medscustoms').version
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$($meta.target_directory)" >> $env:GITHUB_ENV
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
+              throw 'Release tag must match the numeric version in Cargo.toml and Cargo.lock.'
+            }
+            $config = Get-Content apps/settings/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+            $expected = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/latest.json"
+            if (!$config.plugins.updater.pubkey -or $config.plugins.updater.endpoints.Count -ne 1 -or $config.plugins.updater.endpoints[0] -cne $expected) {
+              throw 'Run the one-time signing setup first; the update endpoint must belong to this repository.'
+            }
+          }
+
+      - name: Install settings dependencies
+        working-directory: apps/settings
+        run: pnpm install --frozen-lockfile
+
+      - name: Run targeted regression tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked -p medscustoms-config personal_defaults_match_the_saved_preferences_without_app_history
+          if ($LASTEXITCODE) { throw 'Personal defaults regression failed' }
+          cargo test --locked -p medscustoms-shell geometry_tests
+          if ($LASTEXITCODE) { throw 'Fullscreen geometry regression failed' }
+          cargo test --locked -p medscustoms games_from_launcher_libraries_are_left_out
+          if ($LASTEXITCODE) { throw 'Game exclusion regression failed' }
+
+      - name: Compile unsigned test installer
+        if: github.ref_type != 'tag'
+        shell: pwsh
+        run: ./scripts/build-installer.ps1
+
+      - name: Compile signed release installer
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: ./scripts/build-installer.ps1 -Signed
+
+      - name: Prepare installer artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = Join-Path $env:CARGO_TARGET_DIR 'release/bundle/nsis'
+          $installers = @(Get-ChildItem $nsis -File -Filter '*-setup.exe')
+          if ($installers.Count -ne 1) { throw 'Expected exactly one installer' }
+          $setup = $installers[0]
+          New-Item -ItemType Directory -Force upload | Out-Null
+          Copy-Item -LiteralPath $setup.FullName -Destination "upload/$($setup.Name)"
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $sigPath = "$($setup.FullName).sig"
+            $signature = (Get-Content -LiteralPath $sigPath -Raw).Trim()
+            if (!$signature) { throw 'Missing updater signature' }
+            $repo = "https://github.com/$env:GITHUB_REPOSITORY"
+            $manifest = [ordered]@{
+              version = $env:VERSION
+              notes = "$repo/releases/tag/$env:GITHUB_REF_NAME"
+              platforms = [ordered]@{
+                'windows-x86_64' = [ordered]@{
+                  signature = $signature
+                  url = "$repo/releases/download/$env:GITHUB_REF_NAME/$($setup.Name)"
+                }
+              }
+            }
+            $manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM upload/latest.json
+            Copy-Item -LiteralPath $sigPath -Destination "upload/$($setup.Name).sig"
+          }
+          Get-FileHash -LiteralPath $setup.FullName
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: medsCustoms-Windows-x64
+          path: upload/
+          if-no-files-found: error
+
+      - name: Create draft signed release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = (Get-ChildItem upload -File).FullName
+          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "medsCustoms $env:GITHUB_REF_NAME" --generate-notes
+          if ($LASTEXITCODE) { throw 'Draft release creation failed' }
