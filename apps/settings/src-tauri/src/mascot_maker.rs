@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{mascot_gallery, mascot_reference};
 
-/// The same ones the site gives to use with any other AI.
-const INSTRUCTIONS: &str = include_str!("../../../../medscustoms/src/lib/mascot-prompt.md");
+/// Embedded instructions for creating a mascot with a compatible AI.
+const INSTRUCTIONS: &str = include_str!("mascot-prompt.md");
 const MAX_DESCRIPTION: usize = 300;
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// A wrong drawing goes back to be corrected this many times.

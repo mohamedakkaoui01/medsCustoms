@@ -19,7 +19,7 @@ mod weather;
 mod weather_cities;
 mod weather_locality;
 
-use std::{env, io, path::PathBuf, process::Command, sync::Mutex, time::Duration};
+use std::{env, io, path::PathBuf, process::Command, sync::Mutex};
 
 use medscustoms_config::Config;
 use medscustoms_shell::{autostart, dock_link, launcher};
@@ -598,7 +598,7 @@ mod launch_tests {
             });
         }
         for _ in 0..20 {
-            assert_ne!(receive.recv_timeout(Duration::from_secs(5))?, caller);
+            assert_ne!(receive.recv_timeout(std::time::Duration::from_secs(5))?, caller);
         }
         Ok(())
     }

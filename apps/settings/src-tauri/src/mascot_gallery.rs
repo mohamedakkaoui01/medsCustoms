@@ -2,14 +2,12 @@
 
 use std::{
     env, fs,
-    io::{self, Read},
+    io,
     path::Path,
     sync::{Mutex, PoisonError},
-    time::Duration,
 };
 
 use medscustoms_config::MascotDesign;
-use medscustoms_shell::launcher;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
