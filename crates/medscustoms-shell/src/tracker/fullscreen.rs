@@ -7,15 +7,15 @@ use windows::{
         System::Threading::GetCurrentProcessId,
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow,
-            GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+            GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, GW_HWNDNEXT,
             IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_CAPTION, WS_MAXIMIZE, WS_THICKFRAME,
+            WS_CAPTION, WS_MAXIMIZE, WS_THICKFRAME, SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOOWNERZORDER, SWP_NOSIZE,
         },
     },
     core::BOOL,
 };
 
-use super::{covers, is_cloaked, is_desktop, is_task_switcher, process_image};
+use super::{covers, is_cloaked, is_desktop, is_wallpaper, is_task_switcher, process_image};
 
 /// Returns `true` if the foreground window covers the entire `screen`
 /// (for example, video, presentation, or game). The desktop does not count,
@@ -91,7 +91,20 @@ fn top_window_on(screen: RECT) -> Option<HWND> {
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
         let own = GetCurrentProcessId();
+        let front = GetForegroundWindow();
         for hwnd in all {
+            // Win+D can raise Explorer's desktop above a borderless game
+            // without minimizing or hiding that game's native window.
+            // Stop at the actual foreground desktop, not a background WorkerW.
+            if hwnd == front && is_wallpaper(hwnd)
+                && !IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool()
+                && !is_cloaked(hwnd)
+            {
+                let mut desktop = RECT::default();
+                if GetWindowRect(hwnd, &mut desktop).is_ok() && covers(desktop, screen) {
+                    return None;
+                }
+            }
             if !IsWindowVisible(hwnd).as_bool()
                 || IsIconic(hwnd).as_bool()
                 || is_cloaked(hwnd)
@@ -103,6 +116,9 @@ fn top_window_on(screen: RECT) -> Option<HWND> {
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
                 continue;
+            }
+            if is_wallpaper(front) && foreground_desktop_covers(hwnd, screen) {
+                return None;
             }
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 {
@@ -204,19 +220,59 @@ pub(super) fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
     false
 }
 
-pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
+/// Desktop z-order is meaningful during Show Desktop, when tracked windows may
+/// still claim to be visible. Do not consider a window behind the actual
+/// foreground wallpaper as covering that part of the desktop.
+pub fn foreground_desktop_covers(hwnd: HWND, rect: RECT) -> bool {
+    // SAFETY: Read-only z-order and geometry queries.
+    unsafe {
+        let desktop = GetForegroundWindow();
+        if hwnd == desktop || !is_wallpaper(desktop) || !IsWindowVisible(desktop).as_bool() {
+            return false;
+        }
+        let mut bounds = RECT::default();
+        if GetWindowRect(desktop, &mut bounds).is_err() {
+            return false;
+        }
+        // A displaced borderless game may extend past the display. Only its
+        // visible portion matters, not pixels clipped outside the monitor.
+        let center = POINT {
+            x: rect.left + (rect.right - rect.left) / 2,
+            y: rect.top + (rect.bottom - rect.top) / 2,
+        };
+        let visible = crate::system::monitor_at(center).map_or(rect, |monitor| RECT {
+            left: rect.left.max(monitor.screen.left),
+            top: rect.top.max(monitor.screen.top),
+            right: rect.right.min(monitor.screen.right),
+            bottom: rect.bottom.min(monitor.screen.bottom),
+        });
+        if !covers(bounds, visible) {
+            return false;
+        }
+        let mut below = hwnd;
+        for _ in 0..2_000 {
+            let Ok(next) = GetWindow(below, GW_HWNDNEXT) else { break };
+            if next.is_invalid() {
+                break;
+            }
+            if next == desktop {
+                return false;
+            }
+            below = next;
+        }
+        true
+    }
+}
+
+fn window_geometry(hwnd: HWND) -> Option<(RECT, RECT, u32)> {
     // SAFETY: Read-only queries with stack outputs; none sends a synchronous
     // message to the app, so a hung player cannot block the dock here.
     unsafe {
         let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_err() {
-            return false;
-        }
+        GetWindowRect(hwnd, &mut rect).ok()?;
         let outer = rect;
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        if GetClientRect(hwnd, &mut rect).is_err() {
-            return false;
-        }
+        GetClientRect(hwnd, &mut rect).ok()?;
         let mut top_left = POINT {
             x: rect.left,
             y: rect.top,
@@ -228,7 +284,7 @@ pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
         if !ClientToScreen(hwnd, &mut top_left).as_bool()
             || !ClientToScreen(hwnd, &mut bottom_right).as_bool()
         {
-            return false;
+            return None;
         }
         let client = RECT {
             left: top_left.x,
@@ -236,27 +292,88 @@ pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
             right: bottom_right.x,
             bottom: bottom_right.y,
         };
-        if fullscreen_geometry(outer, client, screen, style) {
-            return true;
-        }
-        // Some windowed-fullscreen games use the Windows work area if an
-        // AppBar is registered. Treat a frameless game filling that area as
-        // fullscreen too; do not move or resize the game to force it.
-        if style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0 {
-            return false;
-        }
-        let center = POINT {
-            x: screen.left + (screen.right - screen.left) / 2,
-            y: screen.top + (screen.bottom - screen.top) / 2,
+        Some((outer, client, style))
+    }
+}
+
+pub(super) fn fills_screen(hwnd: HWND, screen: RECT) -> bool {
+    let Some((outer, client, style)) = window_geometry(hwnd) else {
+        return false;
+    };
+    if fullscreen_geometry(outer, client, screen, style) {
+        return true;
+    }
+    // Some windowed-fullscreen games use the Windows work area if an
+    // AppBar is registered. Treat a frameless game filling that area as
+    // fullscreen too; keep native geometry unless the menu bar displaced it.
+    if style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0 {
+        return false;
+    }
+    let center = POINT {
+        x: screen.left + (screen.right - screen.left) / 2,
+        y: screen.top + (screen.bottom - screen.top) / 2,
+    };
+    crate::system::monitor_at(center).is_some_and(|monitor| {
+        let work = RECT {
+            left: monitor.work_left, top: monitor.work_top,
+            right: monitor.work_right, bottom: monitor.work_bottom,
         };
-        crate::system::monitor_at(center).is_some_and(|monitor| {
-            let work = RECT {
-                left: monitor.work_left, top: monitor.work_top,
-                right: monitor.work_right, bottom: monitor.work_bottom,
-            };
-            fullscreen_geometry(outer, client, work, style)
-                && super::is_game_window(hwnd.0 as isize)
-        })
+        // Keep detecting a game shifted by our 28-logical-pixel menu bar
+        // after the work area is released, until native bounds settle.
+        let bar_height = (28.0 * monitor.scale).round() as i32;
+        super::is_game_window(hwnd.0 as isize)
+            && (fullscreen_geometry(outer, client, work, style)
+                || borderless_top_gap(outer, client, screen, style, bar_height))
+    })
+}
+
+/// True only for a frameless screen-wide game at exactly the menu bar's
+/// former top inset, with its bottom at the monitor edge or clipped past it.
+/// Reject ordinary windowed games and exact exclusive fullscreen geometry.
+fn borderless_top_gap(outer: RECT, client: RECT, screen: RECT, style: u32, inset: i32) -> bool {
+    if inset <= 2 || inset >= (screen.bottom - screen.top) / 4
+        || style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0
+    {
+        return false;
+    }
+    let matches = |rect: RECT| {
+        (rect.left - screen.left).abs() <= 2
+            && (rect.right - screen.right).abs() <= 2
+            && (rect.top - screen.top - inset).abs() <= 2
+            && rect.bottom >= screen.bottom - 2
+            && rect.bottom <= screen.bottom + inset + 2
+    };
+    matches(outer) && matches(client)
+}
+
+/// Restore a foreground borderless game displaced by our own menu bar.
+/// Never activate, change z-order, styles, or touch an exclusive fullscreen
+/// or ordinary game window. Used only after the bar frees its reservation.
+pub fn align_borderless_game(screen: RECT, strip: RECT) {
+    if strip.top != screen.top || strip.left != screen.left || strip.right != screen.right {
+        return;
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() || !super::is_game_window(hwnd.0 as isize)
+        || !unsafe { IsWindowVisible(hwnd) }.as_bool()
+        || unsafe { IsIconic(hwnd) }.as_bool() || is_cloaked(hwnd)
+    {
+        return;
+    }
+    let Some((outer, client, style)) = window_geometry(hwnd) else { return };
+    if !borderless_top_gap(outer, client, screen, style, strip.bottom - strip.top) {
+        return;
+    }
+    // Revalidate foreground just before the asynchronous, non-activating move.
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            let _ = SetWindowPos(hwnd, None, screen.left, screen.top,
+                screen.right - screen.left, screen.bottom - screen.top,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS
+                    | if outer.right - outer.left == screen.right - screen.left
+                        && outer.bottom - outer.top == screen.bottom - screen.top
+                    { SWP_NOSIZE } else { windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0) });
+        }
     }
 }
 
@@ -301,6 +418,21 @@ mod geometry_tests {
         assert!(!fullscreen_geometry(outer, SCREEN, SCREEN, WS_THICKFRAME.0 | WS_MAXIMIZE.0));
         let work_area = RECT { bottom: 1030, ..SCREEN };
         assert!(!fullscreen_geometry(work_area, work_area, SCREEN, 0));
+    }
+
+    #[test]
+    fn a_borderless_game_displaced_by_the_menu_bar_is_distinct_from_windowed_mode() {
+        let shifted = RECT { top: 28, bottom: 1108, ..SCREEN };
+        let fitted = RECT { top: 28, ..SCREEN };
+        assert!(borderless_top_gap(shifted, shifted, SCREEN, 0, 28));
+        assert!(borderless_top_gap(fitted, fitted, SCREEN, WS_MAXIMIZE.0, 28));
+        assert!(!borderless_top_gap(SCREEN, SCREEN, SCREEN, 0, 28));
+        assert!(!borderless_top_gap(fitted, fitted, SCREEN, WS_CAPTION.0, 28));
+        let windowed = RECT { right: 1600, bottom: 900, ..fitted };
+        assert!(!borderless_top_gap(windowed, windowed, SCREEN, 0, 28));
+        let scaled = RECT { left: -1920, top: 35, right: 0, bottom: 1080 };
+        let second = RECT { left: -1920, right: 0, ..SCREEN };
+        assert!(borderless_top_gap(scaled, scaled, second, 0, 35));
     }
 
     #[test]
