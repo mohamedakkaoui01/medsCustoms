@@ -60,7 +60,7 @@ mod native {
         DispatcherQueueOptions,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
+        DispatchMessageW, GetShellWindow, MSG, PM_REMOVE, PeekMessageW, SendMessageW,
     };
 
     fn pump(milliseconds: u128) {
@@ -106,7 +106,17 @@ mod native {
             assert!(widget.display.covers(day), "{day}");
         }
         assert!(!widget.display.covers("СУББОТА") && widget.plain.covers("СУББОТА"));
-        assert!(widget.above_desktop());
+        // Test the actual foreground wallpaper when Show Desktop is active,
+        // otherwise use Explorer's registered shell desktop.
+        let front = HWND(tracker::foreground_window() as *mut _);
+        let desktop = if tracker::is_wallpaper(front) {
+            front
+        } else {
+            // SAFETY: Read-only query for the shell's desktop HWND.
+            unsafe { GetShellWindow() }
+        };
+        assert!(!desktop.is_invalid(), "no shell desktop");
+        assert!(widget.above_desktop(desktop));
         assert!(!tracker::is_topmost(widget.hwnd.0 as isize));
         widget.read_wallpaper(&monitor);
         pump(700);
