@@ -238,6 +238,11 @@ pub(super) fn fitted_layout(
     (metrics, sizes, dock)
 }
 
+/// Both hiding policies and fullscreen leave the work area unreserved.
+pub(super) fn dock_reservation_depth(depth: i32, automatic: bool, fullscreen: bool) -> i32 {
+    if automatic || fullscreen { 0 } else { depth }
+}
+
 impl App {
     /// Whether the dock is on screen: not hidden by a fullscreen app and not fully slid away.
     /// The shimmer follows this from the frame and from the window-only transition paths.
@@ -507,11 +512,6 @@ impl App {
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
         // A hidden dock leaves the whole screen to maximized windows.
         let depth = (dock.height + margin + px(key.window_gap as f32)) as i32;
-        let strip = if self.config.hides_automatically() {
-            0
-        } else {
-            depth
-        };
         // The resting dock's box on screen: across the edge it is as deep as
         // the layout is tall.
         let (box_width, box_height) = if edge.is_vertical() {
@@ -716,28 +716,38 @@ impl App {
         self.render()?;
         // Last: reserving space is a synchronous call to Explorer (40-60 ms
         // measured), and the dock is already on screen meanwhile.
-        let automatic = self.config.hides_automatically();
-        if self.edge_free
-            && let Some(appbar) = &mut self.appbar
-        {
-            // Auto-hide reserves zero height. Moving the dock must never
-            // change the destination monitor's work area.
-            let reservation = if automatic {
-                primary_monitor().map_or(screen, |primary| primary.screen)
-            } else {
-                screen
-            };
-            let side = match edge {
-                DockEdge::Bottom => Edge::Bottom,
-                DockEdge::Left => Edge::Left,
-                DockEdge::Right => Edge::Right,
-            };
-            appbar.reserve(side, reservation, strip);
-        }
+        self.sync_dock_reservation(tracker::display_is_fullscreen(screen));
         self.sync_dock_mirrors(screen)?;
         self.sync_desktop_icons();
         self.sync_desktop_corner();
         Ok(())
+    }
+
+    /// Reconcile the AppBar without rebuilding the visual scene. A permanent
+    /// dock must free its strip while a fullscreen game is on this monitor,
+    /// and reserve it again when the game leaves.
+    pub(super) fn sync_dock_reservation(&mut self, fullscreen: bool) {
+        if !self.edge_free {
+            return;
+        }
+        let (Some(stage), Some(appbar)) = (&self.stage, &mut self.appbar) else {
+            return;
+        };
+        let automatic = stage.key.auto_hide || stage.key.smart_hide;
+        let screen = stage.key.screen;
+        let reservation = if automatic {
+            // Moving an automatically hidden dock must not alter the
+            // destination monitor's work area.
+            primary_monitor().map_or(screen, |primary| primary.screen)
+        } else {
+            screen
+        };
+        let side = match stage.key.edge {
+            DockEdge::Bottom => Edge::Bottom,
+            DockEdge::Left => Edge::Left,
+            DockEdge::Right => Edge::Right,
+        };
+        appbar.reserve(side, reservation, dock_reservation_depth(stage.depth, automatic, fullscreen));
     }
 
     pub(super) fn place_windows(&self) -> Result<()> {
@@ -1194,5 +1204,19 @@ mod separator_tests {
             600.0,
             120.0
         ));
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::dock_reservation_depth;
+
+    #[test]
+    fn fullscreen_releases_and_restores_permanent_dock_reservations() {
+        assert_eq!(dock_reservation_depth(90, false, false), 90);
+        assert_eq!(dock_reservation_depth(90, false, true), 0);
+        assert_eq!(dock_reservation_depth(90, true, true), 0);
+        assert_eq!(dock_reservation_depth(90, true, false), 0);
+        assert_eq!(dock_reservation_depth(90, false, false), 90);
     }
 }

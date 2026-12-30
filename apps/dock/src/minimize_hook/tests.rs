@@ -31,6 +31,8 @@ fn games_from_launcher_libraries_are_left_out() {
         r"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe",
         r"C:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe",
         r"C:\Program Files\EA Games\Apex\r5apex.exe",
+        r"D:\GOG Games\Game\game.exe",
+        r"D:\Origin Games\Game\game.exe",
         r"D:\Games\RocketLeague\Binaries\Win64\RocketLeague.exe",
     ] {
         assert!(is_game(game), "{game}");

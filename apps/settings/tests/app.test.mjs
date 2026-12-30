@@ -256,6 +256,12 @@ function fixture(
           }
           case "get_autostart":
             return false;
+          case "check_update":
+            return galleryNative.checkUpdate?.() ?? null;
+          case "install_update":
+            return galleryNative.installUpdate?.();
+          case "log_frontend_error":
+            return;
           case "windows_preferences":
             return {
               animations: true,
@@ -4224,5 +4230,59 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
     }
   } finally {
     globalThis.document = prevDocument;
+  }
+});
+
+test("an update saves buffered settings first and rejects a double click", async () => {
+  let finishSave;
+  let installs = 0;
+  const view = fixture("system", { checkUpdates: true }, () =>
+    new Promise((resolve) => { finishSave = resolve; }),
+    {
+      checkUpdate: () => ({ version: "0.1.59", notes: null }),
+      installUpdate: () => { installs++; },
+    },
+  );
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.checkUpdates, false);
+    const button = [...elements(view.render())].find(
+      (node) => node.type === "button" && node.props.children === texts.en.updatesInstall,
+    );
+    assert.ok(button);
+    // The exact same handler can fire twice before the next React render.
+    const first = button.props.onClick();
+    const second = button.props.onClick();
+    await settle();
+    assert.equal(installs, 0);
+    assert.equal(view.calls.length, 1);
+    assert.equal(typeof finishSave, "function");
+    finishSave();
+    await Promise.all([first, second]);
+    assert.equal(installs, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a failed settings write prevents launching the update installer", async () => {
+  let installs = 0;
+  const view = fixture("system", { checkUpdates: true }, async () => {
+    throw new Error("write failed");
+  }, {
+    checkUpdate: () => ({ version: "0.1.59", notes: null }),
+    installUpdate: () => { installs++; },
+  });
+  const cleanup = await view.mount();
+  try {
+    view.change(texts.en.checkUpdates, false);
+    const button = [...elements(view.render())].find(
+      (node) => node.type === "button" && node.props.children === texts.en.updatesInstall,
+    );
+    assert.ok(button);
+    await button.props.onClick();
+    assert.equal(installs, 0);
+  } finally {
+    cleanup();
   }
 });

@@ -466,6 +466,9 @@ impl App {
         if !self.config.genie || !animations_enabled() {
             stand_in::release();
             crate::minimize_hook::stop();
+            // Windows' reduced-motion setting can change without our own
+            // Genie preference changing. Restore every window we modified.
+            self.restore_transitions();
             return;
         }
         crate::minimize_hook::follow(self.windows.iter()

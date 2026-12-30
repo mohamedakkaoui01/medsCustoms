@@ -924,7 +924,11 @@ impl MenuBar {
         if !on_screen {
             // Keep the hidden tree transparent. Restoring opacity here races
             // HWND hiding and flashes its last opaque frame on the next show.
-            self.park_surface()?;
+            // The compositor may have been lost during a display-mode
+            // change. Continue to hide the native HWND and release space.
+            if let Err(error) = self.park_surface() {
+                crate::recovery::graphics_error(&error);
+            }
         } else if !self.auto_hide {
             self.reset_surface()?;
         }

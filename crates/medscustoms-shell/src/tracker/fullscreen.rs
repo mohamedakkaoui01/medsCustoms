@@ -7,7 +7,7 @@ use windows::{
         System::Threading::GetCurrentProcessId,
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow,
-            GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, GW_HWNDNEXT,
+            GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, GW_HWNDPREV,
             IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_CAPTION, WS_MAXIMIZE, WS_THICKFRAME, SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOOWNERZORDER, SWP_NOSIZE,
         },
@@ -15,7 +15,7 @@ use windows::{
     core::BOOL,
 };
 
-use super::{covers, is_cloaked, is_desktop, is_wallpaper, is_task_switcher, process_image};
+use super::{covers, is_cloaked, is_desktop, is_wallpaper, is_switch_transient, process_image};
 
 /// Returns `true` if the foreground window covers the entire `screen`
 /// (for example, video, presentation, or game). The desktop does not count,
@@ -27,7 +27,7 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
     // SAFETY: Read-only queries on the foreground window.
     unsafe {
         let hwnd = GetForegroundWindow();
-        if hwnd.is_invalid() || is_desktop(hwnd) || is_task_switcher(hwnd) {
+        if hwnd.is_invalid() || is_desktop(hwnd) || is_switch_transient(hwnd) {
             return false;
         }
         // A window that is not on screen covers nothing. Right after signing
@@ -109,7 +109,7 @@ fn top_window_on(screen: RECT) -> Option<HWND> {
                 || IsIconic(hwnd).as_bool()
                 || is_cloaked(hwnd)
                 || is_desktop(hwnd)
-                || is_task_switcher(hwnd)
+                || is_switch_transient(hwnd)
             {
                 continue;
             }
@@ -227,7 +227,9 @@ pub fn foreground_desktop_covers(hwnd: HWND, rect: RECT) -> bool {
     // SAFETY: Read-only z-order and geometry queries.
     unsafe {
         let desktop = GetForegroundWindow();
-        if hwnd == desktop || !is_wallpaper(desktop) || !IsWindowVisible(desktop).as_bool() {
+        if hwnd == desktop || !is_wallpaper(desktop) || !IsWindowVisible(desktop).as_bool()
+            || IsIconic(desktop).as_bool() || is_cloaked(desktop)
+        {
             return false;
         }
         let mut bounds = RECT::default();
@@ -246,21 +248,23 @@ pub fn foreground_desktop_covers(hwnd: HWND, rect: RECT) -> bool {
             right: rect.right.min(monitor.screen.right),
             bottom: rect.bottom.min(monitor.screen.bottom),
         });
-        if !covers(bounds, visible) {
+        if !nonempty(visible) || !covers(bounds, visible) {
             return false;
         }
-        let mut below = hwnd;
+        // Prove the desktop is above this window. A failed query, a stale
+        // handle or an incomplete walk is not evidence of occlusion.
+        let mut above = hwnd;
         for _ in 0..2_000 {
-            let Ok(next) = GetWindow(below, GW_HWNDNEXT) else { break };
+            let Ok(next) = GetWindow(above, GW_HWNDPREV) else { break };
             if next.is_invalid() {
                 break;
             }
             if next == desktop {
-                return false;
+                return true;
             }
-            below = next;
+            above = next;
         }
-        true
+        false
     }
 }
 
@@ -379,7 +383,16 @@ pub fn align_borderless_game(screen: RECT, strip: RECT) {
 
 // Keep ordinary maximized windows distinct from borderless games. Borderless
 // games can have tiny DPI rounding gaps or retain the maximize bit.
+fn nonempty(rect: RECT) -> bool {
+    rect.right > rect.left && rect.bottom > rect.top
+}
+
 fn fullscreen_geometry(outer: RECT, client: RECT, screen: RECT, style: u32) -> bool {
+    // Monitor geometry can be transiently empty during a display change.
+    // It must never suppress the UI on account of an invalid rectangle.
+    if !nonempty(screen) || !nonempty(outer) || !nonempty(client) {
+        return false;
+    }
     let framed = style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0;
     if framed {
         return covers(outer, screen)
@@ -433,6 +446,14 @@ mod geometry_tests {
         let scaled = RECT { left: -1920, top: 35, right: 0, bottom: 1080 };
         let second = RECT { left: -1920, right: 0, ..SCREEN };
         assert!(borderless_top_gap(scaled, scaled, second, 0, 35));
+    }
+
+    #[test]
+    fn invalid_geometry_is_never_fullscreen() {
+        let empty = RECT { right: 0, ..SCREEN };
+        assert!(!fullscreen_geometry(SCREEN, SCREEN, empty, 0));
+        assert!(!fullscreen_geometry(empty, SCREEN, SCREEN, 0));
+        assert!(!fullscreen_geometry(SCREEN, RECT::default(), SCREEN, 0));
     }
 
     #[test]

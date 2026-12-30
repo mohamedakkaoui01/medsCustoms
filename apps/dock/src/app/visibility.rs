@@ -757,16 +757,22 @@ impl App {
         };
         // The dock and bar follow what each display actually shows, even if
         // a system overlay or another monitor temporarily receives focus.
-        let bar_display_fullscreen = tracker::display_is_fullscreen(monitor.screen);
+        // One native fullscreen decision per display for this pass. Dock
+        // mirrors and bar mirrors use the same result, avoiding contradictory
+        // visibility and repeated z-order walks while focus changes.
+        let screens: Vec<_> = monitor_rects()
+            .into_iter()
+            .map(|screen| (screen, tracker::display_is_fullscreen(screen)))
+            .collect();
+        let fullscreen_on = |screen| {
+            screens.iter().find(|(bounds, _)| *bounds == screen)
+                .map_or_else(|| tracker::display_is_fullscreen(screen), |(_, full)| *full)
+        };
+        let bar_display_fullscreen = fullscreen_on(monitor.screen);
         self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
-        let mut mirror_fullscreen = self.update_dock_mirrors_fullscreen()?;
-        let fullscreen = self.dock_monitor().map_or(bar_display_fullscreen, |dock| {
-            if dock.screen == monitor.screen {
-                bar_display_fullscreen
-            } else {
-                tracker::display_is_fullscreen(dock.screen)
-            }
-        });
+        let mut needs_recheck = self.update_dock_mirrors_fullscreen(&fullscreen_on);
+        let fullscreen = self.dock_monitor()
+            .map_or(bar_display_fullscreen, |dock| fullscreen_on(dock.screen));
         if let Some(bar) = &mut self.menubar {
             let reserves = !self.config.menu_bar_auto_hide && !self.config.menu_bar_smart_hide;
             // A lone bar has no other display's bar to tell it from.
@@ -774,14 +780,17 @@ impl App {
                 .followed_display
                 .filter(|_| bar.mirrors_mut().next().is_some());
             // An auxiliary bar failure must not strand a hidden dock.
-            if let Err(error) = bar
-                .set_dimmed(menu_bar_dimmed_on(followed, monitor.screen))
-                .and_then(|()| bar.set_visible(!bar_display_fullscreen))
-            {
-                crate::recovery::graphics_error(&error);
+            let visibility = bar.set_visible(!bar_display_fullscreen);
+            if let Err(error) = &visibility {
+                needs_recheck = true;
+                crate::recovery::graphics_error(error);
                 medscustoms_shell::log::line(&format!("visibilidad de la barra superior: {error:#}"));
             }
-            if bar_display_fullscreen && reserves {
+            // A failed dim animation must not prevent native fullscreen hiding.
+            if let Err(error) = bar.set_dimmed(menu_bar_dimmed_on(followed, monitor.screen)) {
+                crate::recovery::graphics_error(&error);
+            }
+            if visibility.is_ok() && bar_display_fullscreen && reserves {
                 tracker::align_borderless_game(monitor.screen, bar.bounds());
             }
             // Runs when a window comes to the front and once it stops moving:
@@ -793,7 +802,7 @@ impl App {
                     x: strip.left + (strip.right - strip.left) / 2,
                     y: strip.top + (strip.bottom - strip.top) / 2,
                 };
-                if monitor_at(center).is_some_and(|m| !tracker::display_is_fullscreen(m.screen)) {
+                if monitor_at(center).is_some_and(|m| !fullscreen_on(m.screen)) {
                     tracker::keep_below(front, strip);
                 }
             }
@@ -807,6 +816,7 @@ impl App {
                 medscustoms_shell::log::line(&format!("ocultación inteligente de la barra: {error:#}"));
             }
             if let Err(error) = bar.recover_desktop_visibility() {
+                needs_recheck = true;
                 crate::recovery::graphics_error(&error);
             }
             // The copies on the other displays, each for its own display.
@@ -815,24 +825,28 @@ impl App {
             .then(|| tracker::visible_rect(front))
             .flatten();
             for (display, mirror) in bar.mirrors_mut() {
-                let full = tracker::display_is_fullscreen(display);
-                mirror_fullscreen |= full;
-                let result = mirror
-                    .set_dimmed(menu_bar_dimmed_on(followed, display))
-                    .and_then(|()| mirror.set_visible(!full))
-                    .and_then(|()| {
-                        mirror.set_covered(
-                            &self.gfx,
-                            front_rect.is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
-                        )
-                    });
-                if let Err(error) = result {
+                let full = fullscreen_on(display);
+                needs_recheck |= full;
+                let visibility = mirror.set_visible(!full);
+                if let Err(error) = &visibility {
+                    needs_recheck = true;
+                    crate::recovery::graphics_error(error);
                     medscustoms_shell::log::line(&format!("barra superior en otra pantalla: {error:#}"));
                 }
-                if full && reserves {
+                if let Err(error) = mirror.set_dimmed(menu_bar_dimmed_on(followed, display)) {
+                    crate::recovery::graphics_error(&error);
+                }
+                if let Err(error) = mirror.set_covered(
+                    &self.gfx,
+                    front_rect.is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
+                ) {
+                    medscustoms_shell::log::line(&format!("ocultación inteligente de otra barra: {error:#}"));
+                }
+                if visibility.is_ok() && full && reserves {
                     tracker::align_borderless_game(display, mirror.bounds());
                 }
                 if let Err(error) = mirror.recover_desktop_visibility() {
+                    needs_recheck = true;
                     crate::recovery::graphics_error(&error);
                 }
             }
@@ -843,7 +857,7 @@ impl App {
         // closes or switches desktops. Poll only while our UI is hidden.
         // SAFETY: `self.input` is a live window on this UI thread.
         unsafe {
-            if fullscreen || mirror_fullscreen || bar_display_fullscreen {
+            if fullscreen || needs_recheck || bar_display_fullscreen || self.fullscreen != fullscreen {
                 SetTimer(
                     Some(self.input),
                     FULLSCREEN_TIMER,
@@ -909,7 +923,10 @@ impl App {
         }) {
             self.place_windows()?;
         }
-        if !fullscreen && !mirror_fullscreen && !bar_display_fullscreen {
+        let stage_fullscreen = self.stage.as_ref()
+            .is_some_and(|stage| fullscreen_on(stage.key.screen));
+        self.sync_dock_reservation(stage_fullscreen);
+        if !fullscreen && !needs_recheck && !bar_display_fullscreen {
             // SAFETY: This UI thread owns the timer.
             unsafe {
                 let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);

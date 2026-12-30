@@ -201,6 +201,24 @@ impl DockMirror {
         Ok(())
     }
 
+    fn sync_reservation(&mut self, edge_free: bool, fullscreen: bool) {
+        if !edge_free {
+            return;
+        }
+        let (Some(stage), Some(appbar)) = (&self.stage, &mut self.appbar) else {
+            return;
+        };
+        let side = match stage.key.edge {
+            DockEdge::Bottom => Edge::Bottom,
+            DockEdge::Left => Edge::Left,
+            DockEdge::Right => Edge::Right,
+        };
+        let depth = super::rendering::dock_reservation_depth(
+            stage.depth, stage.key.auto_hide || stage.key.smart_hide, fullscreen,
+        );
+        appbar.reserve(side, self.screen, depth);
+    }
+
     pub(super) fn render(&mut self) -> Result<()> {
         let on_screen = self.on_screen();
         let Some(stage) = &mut self.stage else {
@@ -384,11 +402,6 @@ impl App {
         );
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
         let depth = (dock.height + margin + px(key.window_gap as f32)) as i32;
-        let strip = if self.config.hides_automatically() {
-            0
-        } else {
-            depth
-        };
         let (box_width, box_height) = if edge.is_vertical() {
             (dock.height, dock.width)
         } else {
@@ -553,16 +566,7 @@ impl App {
         mirror.render()?;
         self.sync_mirror_cards();
         let mirror = &mut self.dock_mirrors[index];
-        if self.edge_free
-            && let Some(appbar) = &mut mirror.appbar
-        {
-            let side = match edge {
-                DockEdge::Bottom => Edge::Bottom,
-                DockEdge::Left => Edge::Left,
-                DockEdge::Right => Edge::Right,
-            };
-            appbar.reserve(side, screen, strip);
-        }
+        mirror.sync_reservation(self.edge_free, mirror.fullscreen);
         Ok(())
     }
 
@@ -617,27 +621,40 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn update_dock_mirrors_fullscreen(&mut self) -> Result<bool> {
-        let mut any_full = false;
+    pub(super) fn update_dock_mirrors_fullscreen(
+        &mut self, fullscreen_on: impl Fn(RECT) -> bool,
+    ) -> bool {
+        let mut needs_recheck = false;
         for mirror in &mut self.dock_mirrors {
-            let full = tracker::display_is_fullscreen(mirror.screen);
-            any_full |= full;
-            let restore_unobserved = !full && !cfg!(test) && mirror.stage.is_some()
-                && !unsafe { IsWindowVisible(mirror.input) }.as_bool();
+            let full = fullscreen_on(mirror.screen);
+            needs_recheck |= full;
+            let restore_unobserved = !full && !cfg!(test) && mirror.stage.as_ref().is_some_and(|stage| {
+                !unsafe { IsWindowVisible(mirror.input) }.as_bool()
+                    || !unsafe { IsWindowVisible(mirror.visual) }.as_bool()
+                    || tracker::foreground_desktop_covers(mirror.input, stage.window_zone)
+                    || tracker::foreground_desktop_covers(mirror.visual, stage.window_zone)
+            });
             if mirror.fullscreen != full || restore_unobserved {
+                let previous = mirror.fullscreen;
                 mirror.fullscreen = full;
                 if full {
                     mirror.hovering = false;
                     mirror.amount.target = 0.0;
                 }
-                mirror.place_windows()?;
-                // Windows only moved: sync the shimmer now instead of waiting for a frame.
-                if let Some(stage) = &mirror.stage {
-                    stage.scene.set_shimmer_visible(mirror.on_screen())?;
+                if let Err(error) = mirror.place_windows() {
+                    mirror.fullscreen = previous;
+                    needs_recheck = true;
+                    crate::recovery::graphics_error(&error);
+                    medscustoms_shell::log::line(&format!("visibilidad de otro dock: {error:#}"));
+                } else if let Some(stage) = &mirror.stage
+                    && let Err(error) = stage.scene.set_shimmer_visible(mirror.on_screen())
+                {
+                    crate::recovery::graphics_error(&error);
                 }
             }
+            mirror.sync_reservation(self.edge_free, full);
         }
-        Ok(any_full)
+        needs_recheck
     }
 
     fn mirror_mouse_move(&mut self, hwnd: HWND) -> Result<()> {

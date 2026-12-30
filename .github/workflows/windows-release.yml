@@ -3,12 +3,19 @@ name: Build Windows installer
 on:
   workflow_dispatch:
     inputs:
+      release_version:
+        description: 'Build a signed draft for this workspace version from main (blank = unsigned test)'
+        type: string
+        required: false
+        default: ''
       alias_release_tag:
         description: 'Existing signed release to add the permanent download filename to (optional)'
         type: string
         required: false
         default: ''
   push:
+    branches:
+      - main
     tags:
       - 'v*'
 
@@ -21,7 +28,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.alias_release_tag == '')
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.alias_release_tag == '')
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -45,6 +52,8 @@ jobs:
 
       - name: Verify version and update endpoint
         shell: pwsh
+        env:
+          REQUESTED_RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
@@ -52,8 +61,21 @@ jobs:
           $version = ($meta.packages | Where-Object name -eq 'medscustoms').version
           "VERSION=$version" >> $env:GITHUB_ENV
           "CARGO_TARGET_DIR=$($meta.target_directory)" >> $env:GITHUB_ENV
+          $releaseTag = ''
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
+            $releaseTag = $env:GITHUB_REF_NAME
+          } elseif ($env:REQUESTED_RELEASE_VERSION) {
+            if ($env:GITHUB_REF_NAME -cne 'main' -or $env:REQUESTED_RELEASE_VERSION -cne $version) {
+              throw 'A manually requested signed draft must use main and match the workspace version.'
+            }
+            $releaseTag = "v$version"
+            # Never replace or attach a candidate to an existing tag.
+            git ls-remote --exit-code --tags origin "refs/tags/$releaseTag"
+            if ($LASTEXITCODE -ne 2) { throw "Cannot confirm $releaseTag is unused. Use a new version." }
+          }
+          "RELEASE_TAG=$releaseTag" >> $env:GITHUB_ENV
+          if ($releaseTag) {
+            if ($releaseTag -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
               throw 'Release tag must match the numeric version in Cargo.toml and Cargo.lock.'
             }
             $config = Get-Content apps/settings/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
@@ -67,6 +89,16 @@ jobs:
         working-directory: apps/settings
         run: pnpm install --frozen-lockfile
 
+      - name: Test and build Settings
+        working-directory: apps/settings
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --test
+          if ($LASTEXITCODE) { throw 'Settings front-end tests failed' }
+          pnpm build
+          if ($LASTEXITCODE) { throw 'Settings front-end build failed' }
+
       - name: Run targeted regression tests
         shell: pwsh
         run: |
@@ -77,14 +109,20 @@ jobs:
           if ($LASTEXITCODE) { throw 'Fullscreen geometry regression failed' }
           cargo test --locked -p medscustoms games_from_launcher_libraries_are_left_out
           if ($LASTEXITCODE) { throw 'Game exclusion regression failed' }
+          cargo test --locked -p medscustoms-shell appbar::tests
+          if ($LASTEXITCODE) { throw 'AppBar reservation regression failed' }
+          cargo test --locked -p medscustoms reservation_tests
+          if ($LASTEXITCODE) { throw 'Dock reservation regression failed' }
+          cargo test --locked -p medscustoms-settings update_install_tests
+          if ($LASTEXITCODE) { throw 'Update concurrency regression failed' }
 
       - name: Compile unsigned test installer
-        if: github.ref_type != 'tag'
+        if: env.RELEASE_TAG == ''
         shell: pwsh
         run: ./scripts/build-installer.ps1
 
       - name: Compile signed release installer
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -101,18 +139,18 @@ jobs:
           $setup = $installers[0]
           New-Item -ItemType Directory -Force upload | Out-Null
           Copy-Item -LiteralPath $setup.FullName -Destination "upload/$($setup.Name)"
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+          if ($env:RELEASE_TAG) {
             $sigPath = "$($setup.FullName).sig"
             $signature = (Get-Content -LiteralPath $sigPath -Raw).Trim()
             if (!$signature) { throw 'Missing updater signature' }
             $repo = "https://github.com/$env:GITHUB_REPOSITORY"
             $manifest = [ordered]@{
               version = $env:VERSION
-              notes = "$repo/releases/tag/$env:GITHUB_REF_NAME"
+              notes = "$repo/releases/tag/$env:RELEASE_TAG"
               platforms = [ordered]@{
                 'windows-x86_64' = [ordered]@{
                   signature = $signature
-                  url = "$repo/releases/download/$env:GITHUB_REF_NAME/$($setup.Name)"
+                  url = "$repo/releases/download/$env:RELEASE_TAG/$($setup.Name)"
                 }
               }
             }
@@ -128,7 +166,7 @@ jobs:
           if-no-files-found: error
 
       - name: Create draft signed release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,12 +177,21 @@ jobs:
           if ($setup.Count -ne 1) { throw 'Expected exactly one signed installer' }
           Copy-Item -LiteralPath $setup[0].FullName -Destination 'upload/medsCustoms-setup.exe'
           $assets = (Get-ChildItem upload -File).FullName
-          gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "medsCustoms $env:GITHUB_REF_NAME" --generate-notes
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $targetArgs = @('--verify-tag')
+          } else {
+            git ls-remote --exit-code --tags origin "refs/tags/$env:RELEASE_TAG"
+            if ($LASTEXITCODE -ne 2) { throw 'Release tag already exists or could not be checked.' }
+            # Create a draft targeting this exact tested commit; the tag is
+            # created when the owner publishes it. Never publish automatically.
+            $targetArgs = @('--target', $env:GITHUB_SHA)
+          }
+          gh release create $env:RELEASE_TAG @assets --repo $env:GITHUB_REPOSITORY @targetArgs --draft --title "medsCustoms $env:RELEASE_TAG" --generate-notes
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
   add-download-alias:
     name: Add permanent download filename to an existing signed release
-    if: github.event_name == 'workflow_dispatch' && inputs.alias_release_tag != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.alias_release_tag != '' && inputs.release_version == ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

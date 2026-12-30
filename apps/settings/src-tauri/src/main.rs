@@ -1,9 +1,8 @@
 //! medsCustoms settings: a separate process that exists only while its window is
 //! open. It edits the configuration file and tells the dock to reload it.
 //!
-//! With `--update` it opens no window: the dock starts it that way once a
-//! day, while the user is away, to install a newer version if there is one.
-//! It exits as soon as it knows there is none.
+//! Updates are installed only at the user's request in Settings. A legacy
+//! `--update` invocation is a no-op so it cannot interrupt a running game.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -19,7 +18,10 @@ mod weather;
 mod weather_cities;
 mod weather_locality;
 
-use std::{env, io, path::PathBuf, process::Command, sync::Mutex};
+use std::{
+    env, io, path::PathBuf, process::Command,
+    sync::{Mutex, atomic::{AtomicBool, Ordering}},
+};
 
 use medscustoms_config::Config;
 use medscustoms_shell::{autostart, dock_link, launcher};
@@ -213,7 +215,28 @@ fn update_channel_configured() -> bool {
 }
 /// The update found by the last check, kept until the user installs it.
 #[derive(Default)]
-struct PendingUpdate(Mutex<Option<Update>>);
+struct PendingUpdate {
+    update: Mutex<Option<Update>>,
+    installing: AtomicBool,
+}
+
+/// Release the installation slot even when downloading fails or the task
+/// is cancelled. Only one command may download and launch an installer.
+struct InstallationSlot<'a>(&'a AtomicBool);
+
+impl<'a> InstallationSlot<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Result<Self, String> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self(flag))
+            .map_err(|_| "An update installation is already in progress".into())
+    }
+}
+
+impl Drop for InstallationSlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// Asks GitHub Releases for a newer version; returns it, if any. Only runs
 /// while Settings is open: the dock itself never touches the network.
@@ -235,7 +258,7 @@ async fn check_update(
         version: update.version.clone(),
         notes: update.body.clone().filter(|notes| is_release_page(notes)),
     });
-    *pending.0.lock().map_err(|error| error.to_string())? = update;
+    *pending.update.lock().map_err(|error| error.to_string())? = update;
     Ok(info)
 }
 
@@ -371,9 +394,10 @@ async fn install_update(
     app: tauri::AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<(), String> {
+    let _slot = InstallationSlot::acquire(&pending.installing)?;
     // Cloned, not taken: if the download fails the user can try again.
     let update = pending
-        .0
+        .update
         .lock()
         .map_err(|error| error.to_string())?
         .clone()
@@ -601,5 +625,20 @@ mod launch_tests {
             assert_ne!(receive.recv_timeout(std::time::Duration::from_secs(5))?, caller);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod update_install_tests {
+    use super::{AtomicBool, InstallationSlot};
+
+    #[test]
+    fn concurrent_installs_are_rejected_and_failure_can_be_retried() {
+        let flag = AtomicBool::new(false);
+        let first = InstallationSlot::acquire(&flag);
+        assert!(first.is_ok());
+        assert!(InstallationSlot::acquire(&flag).is_err());
+        drop(first);
+        assert!(InstallationSlot::acquire(&flag).is_ok());
     }
 }

@@ -62,8 +62,22 @@ fn keep_thickness(edge: Edge, mut rect: RECT, thickness: i32) -> RECT {
 /// demanding the full length would retry, and notify, forever.
 fn granted(edge: Edge, got: RECT, wanted: RECT) -> bool {
     match edge {
-        Edge::Top | Edge::Bottom => got.top == wanted.top && got.bottom == wanted.bottom,
-        Edge::Left | Edge::Right => got.left == wanted.left && got.right == wanted.right,
+        Edge::Top | Edge::Bottom => {
+            // A zero-height reservation consumes no workspace even when a
+            // different AppBar shifts it away from the screen edge.
+            if wanted.top == wanted.bottom {
+                got.top == got.bottom
+            } else {
+                got.top == wanted.top && got.bottom == wanted.bottom
+            }
+        }
+        Edge::Left | Edge::Right => {
+            if wanted.left == wanted.right {
+                got.left == got.right
+            } else {
+                got.left == wanted.left && got.right == wanted.right
+            }
+        }
     }
 }
 
@@ -122,16 +136,16 @@ impl AppBar {
         };
         crate::desktop_icons::hold();
         // SAFETY: `data` has its size initialized and remains valid for both synchronous calls.
-        unsafe {
+        let placed = unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
             // Another bar on the same edge (the Windows taskbar, before it is
             // hidden) pushes the strip inward, so preserve its thickness.
             data.rc = keep_thickness(edge, data.rc, thickness);
-            SHAppBarMessage(ABM_SETPOS, &mut data);
-        }
+            SHAppBarMessage(ABM_SETPOS, &mut data) != 0
+        };
         // Treat the reservation as complete only if the system granted the
         // requested area; otherwise, retry on the next call.
-        self.reserved = granted(edge, data.rc, wanted).then_some(wanted);
+        self.reserved = (placed && granted(edge, data.rc, wanted)).then_some(wanted);
     }
 }
 
@@ -172,6 +186,16 @@ mod tests {
         );
         let right = strip(Edge::Right, SCREEN, 90);
         assert_eq!((right.left, right.right), (1830, 1920));
+    }
+
+    #[test]
+    fn shifted_zero_thickness_reservations_do_not_retry_forever() {
+        let top = strip(Edge::Top, SCREEN, 0);
+        let shifted = RECT { top: 40, bottom: 40, ..top };
+        assert!(granted(Edge::Top, shifted, top));
+        assert!(!granted(Edge::Top, RECT { bottom: 41, ..shifted }, top));
+        let left = strip(Edge::Left, SCREEN, 0);
+        assert!(granted(Edge::Left, RECT { left: 40, right: 40, ..left }, left));
     }
 
     #[test]

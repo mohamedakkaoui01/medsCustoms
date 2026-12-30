@@ -178,6 +178,7 @@ export function App() {
   const [updateState, setUpdateState] = useState<UpdateState>({
     kind: "checking",
   });
+  const installingUpdate = useRef(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [diagnosticsState, setDiagnosticsState] = useState<
     "" | "copied" | "error"
@@ -548,13 +549,34 @@ export function App() {
       .catch(() => setUpdateState({ kind: "error" }));
   }, []);
 
-  const install = useCallback((info: UpdateInfo) => {
+  const install = useCallback(async (info: UpdateInfo) => {
+    // A double click can arrive before React renders the disabled button.
+    if (installingUpdate.current) return;
+    installingUpdate.current = true;
     setUpdateState({ kind: "installing", info, progress: null });
-    // On success the installer replaces this app and this process exits.
-    installUpdate().catch(() =>
-      setUpdateState({ kind: "installFailed", info }),
-    );
-  }, []);
+    try {
+      // The installer closes both processes. Never start it while buffered
+      // preferences or an autostart change are still waiting to be saved.
+      let drained: Promise<boolean>;
+      let autostartDrained: Promise<void>;
+      do {
+        drained = flushSettings();
+        autostartDrained = autostartWrites.current;
+        const [saved] = await Promise.all([drained, autostartDrained]);
+        if (!saved) throw new Error("Settings could not be saved");
+      } while (
+        pending.current ||
+        writes.current !== drained ||
+        autostartWrites.current !== autostartDrained
+      );
+      await installUpdate();
+    } catch (error) {
+      logError("install update")(error);
+      setUpdateState({ kind: "installFailed", info });
+    } finally {
+      installingUpdate.current = false;
+    }
+  }, [flushSettings]);
 
   const showNotes = useCallback((info: UpdateInfo) => {
     if (info.notes)
@@ -577,7 +599,10 @@ export function App() {
   // imported a moment later.
   const runImport = useCallback(() => {
     void flushSettings()
-      .then(() => importSettings(importText))
+      .then((saved) => {
+        if (!saved) throw new Error("Settings could not be saved");
+        return importSettings(importText);
+      })
       .then((imported) => {
         setConfig(imported);
         setImportText("");

@@ -95,6 +95,12 @@ impl MenuBar {
         mirror: Option<Mirror>,
     ) -> Result<Self> {
         let primary = mirror.is_none();
+        // Creating a bar while a game is running must not briefly reserve
+        // or raise a topmost strip before the first foreground event.
+        let display = mirror.as_ref().map(|mirror| mirror.display)
+            .or_else(|| system::primary_monitor().map(|monitor| monitor.screen));
+        let visible = cfg!(test) || display.is_none_or(|screen|
+            !medscustoms_shell::tracker::display_is_fullscreen(screen));
         let (class, procedure) = if primary {
             (
                 w!("MedsCustomsMenuBar"),
@@ -172,7 +178,7 @@ impl MenuBar {
             window_color: None,
             look: None,
             zones: Vec::new(),
-            visible: true,
+            visible,
             auto_hide,
             hide_setting: auto_hide,
             smart: false,
@@ -396,20 +402,25 @@ impl MenuBar {
     }
 
     pub fn set_visible(&mut self, visible: bool) -> Result<()> {
+        if self.visible == visible {
+            return Ok(());
+        }
         if !visible {
             self.cancel_island_hover();
             self.cancel_panel_close();
             self.keyboard = None;
             self.cancel_progress();
-            self.release_volume(None)?;
+            // Cleanup of an auxiliary media control must not leave a topmost
+            // bar covering the game.
+            if let Err(error) = self.release_volume(None) {
+                crate::recovery::graphics_error(&error);
+            }
             self.release_app_volume(None);
             self.app_volume_worker.invalidate();
             self.volume_mixer_expanded = false;
             self.app_sessions.clear();
         }
-        if self.visible == visible {
-            return Ok(());
-        }
+        let previous = self.visible;
         self.visible = visible;
         // Explorer can reset the work area while this bar is hidden.
         // Let place() make the single reservation as the bar returns.
@@ -421,7 +432,14 @@ impl MenuBar {
         if !visible && self.auto_hide {
             self.revealed = false;
         }
-        self.place()
+        if let Err(error) = self.place() {
+            // The transition is not committed until native placement works.
+            // A later fullscreen poll must retry instead of skipping it.
+            self.visible = previous;
+            self.placed_window = None;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// As on macOS, the bar of a display other than the one in use stays
@@ -540,7 +558,8 @@ impl MenuBar {
             bar.set_smart_hide(self.smart)?;
             bar.set_clock_target(self.clock_target.as_deref());
             bar.tray_order.clone_from(&self.tray_order);
-            bar.visible = self.visible;
+            // The mirror's initial visibility belongs to its own display,
+            // not the primary display which may be showing a fullscreen app.
             bar.picture.clone_from(&self.picture);
             self.mirrors.push(bar);
         }

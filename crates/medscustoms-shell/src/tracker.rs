@@ -62,7 +62,7 @@ pub use fullscreen::{
 /// borderless window displaced by our menu bar is corrected.
 #[must_use]
 pub fn is_game_image(image: &str) -> bool {
-    const GAME_FOLDERS: [&str; 9] = [
+    const GAME_FOLDERS: [&str; 11] = [
         r"\steamapps\common\",
         r"\epic games\",
         r"\riot games\",
@@ -71,6 +71,8 @@ pub fn is_game_image(image: &str) -> bool {
         r"\ea games\",
         r"\ubisoft game launcher\games\",
         r"\gog galaxy\games\",
+        r"\gog games\",
+        r"\origin games\",
         r"\rockstar games\",
     ];
     let image = image.to_ascii_lowercase().replace('/', "\\");
@@ -784,7 +786,7 @@ pub fn is_wallpaper(hwnd: HWND) -> bool {
 pub fn is_desktop(hwnd: HWND) -> bool {
     matches!(
         class_name(hwnd).as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd"
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
     )
 }
 

@@ -10,7 +10,10 @@ $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+    $metadata = cargo metadata --format-version 1 --no-deps --locked
+    if ($LASTEXITCODE) { throw 'cargo metadata failed' }
+    $target = ($metadata | ConvertFrom-Json).target_directory
+    if (!$target) { throw 'Cargo target directory was not found' }
     $triple = 'x86_64-pc-windows-msvc'
 
     cargo build --release --locked -p medscustoms -p medscustoms-hook
