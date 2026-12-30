@@ -9,10 +9,6 @@ on:
         required: false
         default: ''
   push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/windows-release.yml'
     tags:
       - 'v*'
 
@@ -148,14 +144,14 @@ jobs:
 
   add-download-alias:
     name: Add permanent download filename to an existing signed release
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.alias_release_tag != '')
+    if: github.event_name == 'workflow_dispatch' && inputs.alias_release_tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ github.event_name == 'push' && 'v0.1.58' || inputs.alias_release_tag }}
+      RELEASE_TAG: ${{ inputs.alias_release_tag }}
     steps:
       - name: Reuse the existing signed installer
         shell: bash
