@@ -48,6 +48,7 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 /// Bitmask flags for independent timeline/progress consumers sharing one `Watch`.
 pub const PROGRESS_MENUBAR: u8 = 1;
 pub const PROGRESS_DOCK: u8 = 2;
+const MIXER_REFRESH: Duration = Duration::from_millis(350);
 
 /// A local monotonic anchor, advanced without querying the player on each tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,6 +225,12 @@ pub struct Player {
 }
 
 impl Track {
+    pub(crate) fn volume_tip(&self) -> Option<String> {
+        let vol = self.app_volume?;
+        let label = if self.player == LOCAL_PLAYER_ID { "MedShell player volume" } else { "Windows app mixer" };
+        Some(format!("{label} — {}%", vol.percent))
+    }
+
     pub fn same_item(&self, other: &Self) -> bool {
         self.generation == other.generation && self.player == other.player
     }
@@ -1188,10 +1195,11 @@ fn run(
     let mut last_volume_read = Instant::now() - Duration::from_secs(2);
     let mut volume_player = None;
     let mut cached_volume = None;
+    let mut mixer = medscustoms_shell::status::MediaMixer::default();
     loop {
         // Only refresh CoreAudio while a visible player consumer wants detail.
         let wake = if progress.load(Ordering::Acquire) && volume_player.is_some() {
-            match inbox.recv_timeout(Duration::from_millis(750)) {
+            match inbox.recv_timeout(MIXER_REFRESH) {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => true,
                 Err(mpsc::RecvTimeoutError::Disconnected) => false,
             }
@@ -1427,16 +1435,20 @@ fn run(
                 && let Some(manager) = &manager
                 && session_is_live(manager, &active.session)
             {
-                medscustoms_shell::status::change_media_app_volume(&active.source_id, match change {
+                mixer.change(&active.source_id, match change {
                     AppVolumeChange::Percent(percent) => Some(percent),
                     AppVolumeChange::ToggleMute => None,
                 });
             }
             volume_dirty = true;
         }
-        if volume_player != selected || volume_dirty || last_volume_read.elapsed() >= Duration::from_millis(750) {
-            cached_volume = current.as_ref().and_then(|active|
-                medscustoms_shell::status::media_app_volume(&active.source_id));
+        if volume_player != selected || volume_dirty || last_volume_read.elapsed() >= MIXER_REFRESH {
+            cached_volume = if let Some(active) = current.as_ref() {
+                mixer.read(&active.source_id)
+            } else {
+                mixer.clear();
+                None
+            };
             last_volume_read = Instant::now();
             volume_player = selected;
         }
@@ -1854,6 +1866,18 @@ mod native_probe {
         assert!(inbox.try_recv().is_err());
         watch.show_progress_for(PROGRESS_DOCK, false);
         assert!(inbox.try_recv().is_ok());
+    }
+
+    #[test]
+    fn media_volume_uses_precise_mixer_readings_without_rebuilding_the_card() {
+        let mut old = Track::test_fixture();
+        old.player = 7; // an external Windows media player
+        let mut new = old.clone();
+        new.app_volume.as_mut().unwrap().percent = 55;
+        assert!(old != new);
+        assert!(old.same_content(&new)); // the retained slider repaints in place
+        assert_eq!(old.volume_tip().as_deref(), Some("Windows app mixer — 50%"));
+        assert_eq!(new.volume_tip().as_deref(), Some("Windows app mixer — 55%"));
     }
 
     #[test]

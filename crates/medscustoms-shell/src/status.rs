@@ -600,220 +600,305 @@ pub fn set_app_audio_mute(pids: &[u32], muted: bool) -> bool {
     })
 }
 
-/// Resolve a media session by its Windows source identity, never by its
-/// localized display name. Unknown and ambiguous applications expose no slider.
-fn media_controls(source: &str) -> Vec<(String, ISimpleAudioVolume)> {
-    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+/// Prefer an exact source AUMID or executable path. The only more general
+/// fallback is an unambiguous executable basename (including known Spotify
+/// package aliases whose audio subprocess might not expose an AUMID).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaMatch { Exact, Executable, None }
+
+fn media_match(source: &str, aumid: Option<&str>, path: Option<&str>) -> MediaMatch {
     let source = source.trim();
     let source = source.strip_prefix("shell:AppsFolder\\").unwrap_or(source);
-    if source.is_empty() { return Vec::new(); }
-    let Some(sessions) = default_session_enumerator() else { return Vec::new(); };
-    let mut exact = Vec::new();
-    let mut by_exe = Vec::new();
-    // SAFETY: Called on the media MTA; only live, non-system CoreAudio
-    // controls and read-only process identity queries are used.
-    unsafe {
-        let Ok(count) = sessions.GetCount() else { return Vec::new(); };
-        for idx in 0..count {
-            let Ok(ctrl) = sessions.GetSession(idx) else { continue; };
-            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else { continue; };
-            if ctrl2.IsSystemSoundsSession() == S_OK { continue; }
-            let Ok(state) = ctrl2.GetState() else { continue; };
-            if state != AudioSessionStateActive && state != AudioSessionStateInactive { continue; }
-            let Ok(pid) = ctrl2.GetProcessId() else { continue; };
-            if pid == 0 { continue; }
-            let Ok(volume) = ctrl.cast::<ISimpleAudioVolume>() else { continue; };
-            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { continue; };
-            let mut buffer = [0u16; 1024];
-            let mut len = buffer.len() as u32;
-            let aumid = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buffer.as_mut_ptr())))
-                .is_ok().then(|| String::from_utf16_lossy(&buffer[..len.saturating_sub(1) as usize]));
-            len = buffer.len() as u32;
-            let path = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len)
-                .is_ok().then(|| String::from_utf16_lossy(&buffer[..len as usize]));
-            let _ = CloseHandle(process);
-            if aumid.as_ref().is_some_and(|id| source.eq_ignore_ascii_case(id))
-                || path.as_ref().is_some_and(|path| source.eq_ignore_ascii_case(path)) {
-                exact.push((path.unwrap_or_default().to_ascii_lowercase(), volume));
-            } else if let Some(path) = path
-                && !source.contains(['\\', '/', ':', '!'])
-                && std::path::Path::new(&path).file_name().and_then(|name| name.to_str())
-                    .is_some_and(|name| name.eq_ignore_ascii_case(source)
-                        || name.strip_suffix(".exe").is_some_and(|stem| stem.eq_ignore_ascii_case(source)))
-            {
-                by_exe.push((path.to_ascii_lowercase(), volume));
-            }
-        }
+    if source.is_empty() { return MediaMatch::None; }
+    if aumid.is_some_and(|id| source.eq_ignore_ascii_case(id))
+        || path.is_some_and(|path| source.eq_ignore_ascii_case(path))
+    {
+        return MediaMatch::Exact;
     }
-    if !exact.is_empty() { return exact; }
-    if let Some((first, _)) = by_exe.first()
-        && by_exe.iter().all(|(path, _)| path == first) {
-        return by_exe;
-    }
-    Vec::new()
+    let Some(path) = path else { return MediaMatch::None; };
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+    let source = source.to_ascii_lowercase();
+    let short = !source.contains(['\\', '/', ':', '!'])
+        && (name == source || name.strip_suffix(".exe").is_some_and(|stem| stem == source));
+    let spotify_package = name == "spotify.exe"
+        && matches!(source.as_str(), "spotifyab.spotifymusic_zpdnekdrzrea0!spotify"
+            | "spotifyab.spotifymusic_zpdnekdrzrea0!app");
+    if short || spotify_package { MediaMatch::Executable } else { MediaMatch::None }
 }
 
-/// Spotify's player gain and Windows' audio-session gain are separate.
-/// Use a writable, unambiguous native accessibility slider when available,
-/// without keyboard injection, account tokens, or changing other sessions.
-/// The audio mixer remains a fallback for unavailable app controls.
-mod app_volume_slider {
-    use std::{cell::RefCell, time::{Duration, Instant}};
-    use windows::{
-        Win32::{
-            Foundation::{HWND, LPARAM},
-            System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
-            UI::{
-                Accessibility::{CUIAutomation8, IUIAutomation2, IUIAutomationRangeValuePattern,
-                    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_SliderControlTypeId,
-                    UIA_RangeValuePatternId},
-                WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
-            },
-        },
-        core::BOOL,
-    };
+/// Resolve a Win32 application's explicitly registered AUMID (for example
+/// Spotify's Chromium.* ID) to its actual executable, never a display name.
+/// The package/process AUMID remains the strongest identity when available.
+fn media_registered_executable(source: &str) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
+    use windows::core::BOOL;
+    let source = source.trim();
+    let source = source.strip_prefix("shell:AppsFolder\\").unwrap_or(source);
+    if source.is_empty() || source.contains(['\\', '/', ':'])
+        || source.to_ascii_lowercase().ends_with(".exe") { return None; }
 
-    type Slider = IUIAutomationRangeValuePattern;
-    struct Cache {
-        image: String,
-        until: Instant,
-        slider: Option<Slider>,
-    }
-    thread_local! { static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) }; }
-
-    // Only a matched Spotify process; browser tabs and other arbitrary
-    // sliders (seek, equalizer, video volume) must never be manipulated.
-    pub(super) fn matched_image(controls: &[(String, super::ISimpleAudioVolume)]) -> Option<&str> {
-        let image = controls.first()?.0.as_str();
-        if !image.rsplit(['\\', '/']).next()?.eq_ignore_ascii_case("Spotify.exe")
-            || !controls.iter().all(|(path, _)| path == image) { return None; }
-        Some(image)
+    fn usable(path: &str) -> bool {
+        let name = path.rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+        std::path::Path::new(path).is_absolute() && name.ends_with(".exe")
+            && !matches!(name.as_str(), "applicationframehost.exe" | "rundll32.exe" | "dllhost.exe"
+                | "svchost.exe" | "explorer.exe" | "wscript.exe" | "cscript.exe")
     }
 
-    fn find(image: &str) -> Option<Slider> {
-        unsafe extern "system" fn collect(hwnd: HWND, context: LPARAM) -> BOOL {
-            let windows = unsafe { &mut *(context.0 as *mut Vec<HWND>) };
-            if unsafe { IsWindowVisible(hwnd) }.as_bool() { windows.push(hwnd); }
-            true.into()
+    // The registered shell shortcut resolves an explicit desktop AppID
+    // without opening it or depending on the media title.
+    if let Some((id, path)) = crate::pins::registered_app(source)
+        && id.eq_ignore_ascii_case(source) && usable(&path)
+    {
+        return Some(path);
+    }
+
+    // Some desktop players set the AUMID directly on their main window
+    // instead of (or before) registering an AppsFolder shortcut. Require
+    // exact property equality and one unique native execution path.
+    struct Search<'a> { source: &'a str, paths: Vec<String> }
+    unsafe extern "system" fn collect(hwnd: HWND, context: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(context.0 as *mut Search<'_>) };
+        if crate::tracker::window_aumid(hwnd).is_some_and(|id| id.eq_ignore_ascii_case(search.source)) {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+            if let Some(path) = crate::tracker::process_image(pid)
+                && usable(&path)
+                && !search.paths.iter().any(|known| known.eq_ignore_ascii_case(&path))
+            {
+                search.paths.push(path);
+            }
         }
-        let mut windows: Vec<HWND> = Vec::new();
-        // SAFETY: UIA runs on the existing background media MTA. Queries have
-        // timeouts and never transfer focus to the player's window.
+        true.into()
+    }
+    let mut search = Search { source, paths: Vec::new() };
+    unsafe { let _ = EnumWindows(Some(collect), LPARAM(&raw mut search as isize)); }
+    (search.paths.len() == 1).then(|| search.paths.remove(0))
+}
+
+struct MediaMixerSession {
+    path: String,
+    active: bool,
+    default_output: bool,
+    output: usize,
+    volume: ISimpleAudioVolume,
+}
+
+/// An app can play through a different output than the system default
+/// (Windows Settings > Sound > Volume mixer). Enumerate enabled render
+/// endpoints, with the default identified for deterministic reads.
+fn media_session_enumerators() -> Vec<(bool, IAudioSessionEnumerator)> {
+    use windows::Win32::Media::Audio::{DEVICE_STATE_ACTIVE, IMMDevice};
+    fn device_id(device: &IMMDevice) -> Option<String> {
         unsafe {
-            let _ = EnumWindows(Some(collect), LPARAM(&raw mut windows as isize));
-            let automation: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-            automation.SetConnectionTimeout(150).ok()?;
-            automation.SetTransactionTimeout(150).ok()?;
-            automation.SetAutoSetFocus(false).ok()?;
-            let condition = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_SliderControlTypeId.0.into()).ok()?;
-            let mut matched = None;
-            for hwnd in windows {
-                let mut pid = 0;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                if !crate::tracker::process_image(pid).is_some_and(|path| path.eq_ignore_ascii_case(image)) { continue; }
-                let Ok(root) = automation.ElementFromHandle(hwnd) else { continue; };
-                let Ok(nodes) = root.FindAll(TreeScope_Descendants, &condition) else { continue; };
-                let count = nodes.Length().ok()?;
-                if count > 64 { return None; }
-                for index in 0..count {
-                    let node = nodes.GetElement(index).ok()?;
-                    let name = node.CurrentName().ok()?.to_string();
-                    if !name.trim().eq_ignore_ascii_case("Volume") { continue; }
-                    if !node.CurrentIsEnabled().ok()?.as_bool() { continue; }
-                    let Ok(slider) = node.GetCurrentPatternAs::<Slider>(UIA_RangeValuePatternId) else { continue; };
-                    if slider.CurrentIsReadOnly().ok()?.as_bool() { continue; }
-                    if matched.is_some() { return None; }
-                    matched = Some(slider);
+            let raw = device.GetId().ok()?;
+            let id = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0.cast()));
+            id
+        }
+    }
+    fn sessions(device: &IMMDevice) -> Option<IAudioSessionEnumerator> {
+        unsafe {
+            let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).ok()?;
+            manager.GetSessionEnumerator().ok()
+        }
+    }
+    unsafe {
+        let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return Vec::new(); };
+        let default = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok();
+        let default_id = default.as_ref().and_then(device_id);
+        let Ok(devices) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
+            return default.as_ref().and_then(sessions).into_iter().map(|sessions| (true, sessions)).collect();
+        };
+        let Ok(count) = devices.GetCount() else { return Vec::new(); };
+        let mut result = Vec::new();
+        for index in 0..count {
+            let Ok(device) = devices.Item(index) else { continue; };
+            let is_default = default_id.as_ref().is_some_and(|id| device_id(&device).as_ref() == Some(id));
+            if let Some(sessions) = sessions(&device) { result.push((is_default, sessions)); }
+        }
+        result
+    }
+}
+
+fn volume_rank(active: bool, default_output: bool) -> (bool, bool) {
+    // An active session on a custom route is more relevant than an inactive
+    // session left over on the default speakers.
+    (active, default_output)
+}
+
+/// Resolve the selected GSMTC player to its Windows Core Audio sessions.
+/// Never use a localized window title, browser tab, or system endpoint gain.
+fn media_controls(source: &str, registered: Option<&str>) -> Vec<MediaMixerSession> {
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    if source.trim().is_empty() { return Vec::new(); }
+    let mut exact = Vec::new();
+    let mut by_registered = Vec::new();
+    let mut by_exe = Vec::new();
+    // SAFETY: Called on the media MTA. Open process handles are closed before
+    // using the matching identity; only live non-system sessions are retained.
+    unsafe {
+        for (output, (default_output, sessions)) in media_session_enumerators().into_iter().enumerate() {
+            let Ok(count) = sessions.GetCount() else { continue; };
+            for idx in 0..count {
+                let Ok(ctrl) = sessions.GetSession(idx) else { continue; };
+                let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else { continue; };
+                if ctrl2.IsSystemSoundsSession() == S_OK { continue; }
+                let Ok(state) = ctrl2.GetState() else { continue; };
+                if state != AudioSessionStateActive && state != AudioSessionStateInactive { continue; }
+                let Ok(pid) = ctrl2.GetProcessId() else { continue; };
+                if pid == 0 { continue; }
+                let Ok(volume) = ctrl.cast::<ISimpleAudioVolume>() else { continue; };
+                let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { continue; };
+                let mut buffer = [0u16; 1024];
+                let mut len = buffer.len() as u32;
+                let aumid = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buffer.as_mut_ptr())))
+                    .is_ok().then(|| String::from_utf16_lossy(&buffer[..len.saturating_sub(1) as usize]));
+                len = buffer.len() as u32;
+                let path = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len)
+                    .is_ok().then(|| String::from_utf16_lossy(&buffer[..len as usize]));
+                let _ = CloseHandle(process);
+                let matched = media_match(source, aumid.as_deref(), path.as_deref());
+                // A registered path is an exact shell identity, but direct
+                // process/package identity is also valid.
+                let registered_match = registered.is_some_and(|registered|
+                    path.as_ref().is_some_and(|path| registered.eq_ignore_ascii_case(path)));
+                let session = MediaMixerSession {
+                    path: path.unwrap_or_default().to_ascii_lowercase(),
+                    active: state == AudioSessionStateActive,
+                    default_output,
+                    output,
+                    volume,
+                };
+                match matched {
+                    MediaMatch::Exact => exact.push(session),
+                    _ if registered_match => by_registered.push(session),
+                    MediaMatch::Executable => by_exe.push(session),
+                    MediaMatch::None => {},
                 }
             }
-            matched
         }
     }
+    // An exact identity always wins. Refuse to change two distinct installs
+    // sharing a basename when the source supplies no unique identity.
+    let mut controls = if !exact.is_empty() {
+            // A matching audio subprocess might not carry the app AUMID.
+            // Only include it when its absolute executable path already
+            // belongs to an exact session; never a second installation.
+            let paths: Vec<_> = exact.iter().map(|session| session.path.clone()).filter(|path| !path.is_empty()).collect();
+            exact.extend(by_registered.into_iter().chain(by_exe).filter(|session| paths.contains(&session.path)));
+            exact
+        }
+        else if !by_registered.is_empty() { by_registered }
+        else if by_exe.first().is_some_and(|first| by_exe.iter().all(|session| session.path == first.path)) { by_exe }
+        else { Vec::new() };
+    controls.sort_by_key(|session| std::cmp::Reverse(volume_rank(session.active, session.default_output)));
+    controls
+}
 
-    fn invalidate() {
-        CACHE.with(|cache| *cache.borrow_mut() = None);
+/// Cached session handles owned by the media worker's COM apartment. The
+/// mixer is read frequently while the panel is visible, but expensive device
+/// and process enumeration happens only on source changes or a short expiry.
+#[derive(Default)]
+pub struct MediaMixer {
+    source: String,
+    controls: Vec<MediaMixerSession>,
+    refreshed: Option<std::time::Instant>,
+    registered: Option<String>,
+    identity_checked: Option<std::time::Instant>,
+}
+
+impl MediaMixer {
+    pub fn clear(&mut self) {
+        self.source.clear();
+        self.controls.clear();
+        self.refreshed = None;
+        self.registered = None;
+        self.identity_checked = None;
     }
 
-    fn slider(image: &str) -> Option<Slider> {
-        CACHE.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            if let Some(entry) = cache.as_ref()
-                && entry.image == image && Instant::now() < entry.until
-            {
-                return entry.slider.clone();
-            }
-            let slider = find(image);
-            // Avoid a cross-process tree search on every frame/drag update;
-            // retry missing controls when the player window becomes available.
-            *cache = Some(Cache {
-                image: image.to_owned(), until: Instant::now() + Duration::from_secs(5),
-                slider: slider.clone(),
-            });
-            slider
+    fn refresh(&mut self, source: &str) {
+        if self.source == source && self.refreshed.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(750)) {
+            return;
+        }
+        if self.source != source {
+            self.clear();
+            self.source = source.to_owned();
+        }
+        // Resolve opaque registered desktop IDs once per source and retry
+        // occasionally if Windows has not made the app identity available.
+        if self.identity_checked.is_none_or(|at| self.registered.is_none() && at.elapsed() >= std::time::Duration::from_secs(5)) {
+            self.registered = media_registered_executable(source);
+            self.identity_checked = Some(std::time::Instant::now());
+        }
+        self.controls = media_controls(source, self.registered.as_deref());
+        self.refreshed = Some(std::time::Instant::now());
+    }
+
+    pub fn read(&mut self, source: &str) -> Option<Volume> {
+        self.refresh(source);
+        // This is the same per-session gain Windows' mixer displays, not
+        // Spotify's internal player gain and never master device volume.
+        self.controls.iter().find_map(|session| unsafe {
+            let percent = (session.volume.GetMasterVolume().ok()?.clamp(0.0, 1.0) * 100.0).round() as u8;
+            let muted = session.volume.GetMute().ok()?.as_bool();
+            Some(Volume { percent, muted, level: if muted || percent == 0 { 0 } else { 1 + (percent - 1) / 34 } })
         })
     }
 
-    fn range(slider: &Slider) -> Option<(f64, f64)> {
-        let min = unsafe { slider.CurrentMinimum() }.ok()?;
-        let max = unsafe { slider.CurrentMaximum() }.ok()?;
-        (min.is_finite() && max.is_finite() && max > min).then_some((min, max))
-    }
-
-    pub(super) fn read(image: &str) -> Option<u8> {
-        let slider = slider(image)?;
-        let value = range(&slider).and_then(|(min, max)| {
-            let value = unsafe { slider.CurrentValue() }.ok()?;
-            value.is_finite().then(|| ((value - min) / (max - min) * 100.0).clamp(0.0, 100.0).round() as u8)
-        });
-        if value.is_none() { invalidate(); }
-        value
-    }
-
-    pub(super) fn set(image: &str, percent: u8) -> bool {
-        let Some(slider) = slider(image) else { return false; };
-        let success = range(&slider).is_some_and(|(min, max)| {
-            let value = min + (max - min) * f64::from(percent.min(100)) / 100.0;
-            unsafe { slider.SetValue(value) }.is_ok()
-        });
-        if !success {
-            CACHE.with(|cache| *cache.borrow_mut() = Some(Cache {
-                image: image.to_owned(), until: Instant::now() + Duration::from_secs(5), slider: None,
-            }));
-        }
-        success
-    }
-}
-
-pub fn media_app_volume(source: &str) -> Option<Volume> {
-    let controls = media_controls(source);
-    let (_, volume) = controls.first()?;
-    // SAFETY: The control is a live COM object on this apartment.
-    unsafe {
-        let percent = app_volume_slider::matched_image(&controls).and_then(app_volume_slider::read)
-            .or_else(|| volume.GetMasterVolume().ok().map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8))?;
-        let muted = volume.GetMute().ok()?.as_bool();
-        Some(Volume { percent, muted, level: if muted || percent == 0 { 0 } else { 1 + (percent - 1) / 34 } })
-    }
-}
-
-pub fn change_media_app_volume(source: &str, percent: Option<u8>) {
-    let controls = media_controls(source);
-    let native = percent.is_some_and(|percent| app_volume_slider::matched_image(&controls)
-        .is_some_and(|image| app_volume_slider::set(image, percent)));
-    // SAFETY: All controls were matched against the source identity above.
-    unsafe {
-        let muted = controls.first().and_then(|(_, v)| v.GetMute().ok()).map(|v| !v.as_bool());
-        for (_, control) in controls {
-            if let Some(percent) = percent {
-                // Don't apply two gains when the actual app slider is writable.
-                if !native {
-                    let _ = control.SetMasterVolume(f32::from(percent.min(100)) / 100.0, core::ptr::null());
-                }
-                if percent > 0 { let _ = control.SetMute(false, core::ptr::null()); }
-            } else if let Some(muted) = muted {
-                let _ = control.SetMute(muted, core::ptr::null());
+    pub fn change(&mut self, source: &str, percent: Option<u8>) {
+        self.refresh(source);
+        // SAFETY: Every cached COM session was matched to this media source
+        // and is only manipulated on the owning MTA. SetMasterVolume on
+        // ISimpleAudioVolume is NOT the system-wide endpoint volume.
+        unsafe {
+            let muted = self.controls.iter().find_map(|session| session.volume.GetMute().ok()).map(|v| !v.as_bool());
+            let mut updated = false;
+            // Preserve the app's independent saved levels on inactive output
+            // devices; write all its sessions on the active playback outputs.
+            let mut outputs: Vec<usize> = self.controls.iter()
+                .filter(|session| session.active).map(|session| session.output).collect();
+            if outputs.is_empty() {
+                if let Some(preferred) = self.controls.first() { outputs.push(preferred.output); }
             }
+            for session in self.controls.iter().filter(|session| outputs.contains(&session.output)) {
+                if let Some(percent) = percent {
+                    updated |= session.volume.SetMasterVolume(f32::from(percent.min(100)) / 100.0, core::ptr::null()).is_ok();
+                    if percent > 0 { let _ = session.volume.SetMute(false, core::ptr::null()); }
+                } else if let Some(muted) = muted {
+                    updated |= session.volume.SetMute(muted, core::ptr::null()).is_ok();
+                }
+            }
+            // A device may have changed since discovery. The next read will
+            // re-enumerate instead of leaving the stale controls in the UI.
+            if !updated { self.refreshed = None; }
         }
+    }
+}
+
+#[cfg(test)]
+mod media_mixer_tests {
+    use super::*;
+
+    #[test]
+    fn media_mixer_matches_only_the_selected_application() {
+        let spotify = r"C:\Users\User\AppData\Roaming\Spotify\Spotify.exe";
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        assert_eq!(media_match("Spotify.exe", None, Some(spotify)), MediaMatch::Executable);
+        assert_eq!(media_match("SPOTIFY", None, Some(spotify)), MediaMatch::Executable);
+        assert_eq!(media_match("Spotify", None, Some(chrome)), MediaMatch::None);
+        assert_eq!(media_match("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", None, Some(spotify)), MediaMatch::Executable);
+        assert_eq!(media_match("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", None, Some(chrome)), MediaMatch::None);
+        assert_eq!(media_match(spotify, None, Some(spotify)), MediaMatch::Exact);
+        assert_eq!(media_match("SpotifyHelper.exe", None, Some(spotify)), MediaMatch::None);
+        assert_eq!(media_match("shell:AppsFolder\\Example.App!App", Some("Example.App!App"), Some(chrome)), MediaMatch::Exact);
+        assert_eq!(media_match("", Some("Example.App!App"), Some(chrome)), MediaMatch::None);
+    }
+
+    #[test]
+    fn active_custom_output_beats_stale_default_session() {
+        assert!(volume_rank(true, false) > volume_rank(false, true));
+        assert!(volume_rank(true, true) > volume_rank(true, false));
     }
 }
 

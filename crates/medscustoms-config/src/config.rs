@@ -324,8 +324,8 @@ pub struct Config {
     pub bounce_on_open: bool,
     /// The soft highlight that sweeps across the Dock's glass. On by default.
     pub dock_shimmer: bool,
-    /// The Santa hat and the snow on the Dock. Without them the frost on its
-    /// glass and the cold mist stay. Off by default.
+    /// Legacy seasonal setting, retained only for configuration migration.
+    /// The dock no longer renders holiday decorations.
     pub holiday_theme: bool,
     /// The day, the date and the time on the desktop.
     pub desktop_date: crate::DesktopDate,

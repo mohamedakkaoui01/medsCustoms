@@ -40,7 +40,6 @@ mod gfx;
 mod group_view;
 mod guard;
 mod hang;
-mod holiday;
 mod jump_lists;
 mod mascot;
 mod media;

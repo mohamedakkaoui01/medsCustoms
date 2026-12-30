@@ -20,6 +20,7 @@ pub(crate) enum Tip {
     Battery,
     Volume,
     AppVolume(usize),
+    MediaVolume,
     Tray(u64),
     Weather,
 }

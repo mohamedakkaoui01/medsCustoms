@@ -1018,6 +1018,10 @@ impl MenuBar {
                 .is_some_and(|(old, new)| {
                     old.same_content(new) && old.timeline.is_some() == new.timeline.is_some()
                 });
+        let volume_tip = track.as_ref().and_then(media::Track::volume_tip);
+        if look.track.as_ref().and_then(media::Track::volume_tip) != volume_tip {
+            self.retell_status_tip(status_tip::Tip::MediaVolume, || volume_tip.unwrap_or_default());
+        }
         look.track = track;
         look.library = library;
         if timeline_only {

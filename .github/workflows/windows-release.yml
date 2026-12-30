@@ -57,7 +57,7 @@ jobs:
           # One-time owner-approved publication. A normal push, tag, or manual
           # build must not publish a release automatically.
           APPROVED_PUBLISH: >-
-            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.2.1: publish signed MedShell update' }}
+            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.2.2: publish signed MedShell update' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
@@ -68,8 +68,8 @@ jobs:
           $releaseTag = ''
           $publishRelease = $env:APPROVED_PUBLISH -eq 'true'
           if ($publishRelease) {
-            if ($version -cne '0.2.1' -or $env:GITHUB_REF_NAME -cne 'main') {
-              throw 'The explicit publication approval applies only to v0.2.1 from main.'
+            if ($version -cne '0.2.2' -or $env:GITHUB_REF_NAME -cne 'main') {
+              throw 'The explicit publication approval applies only to v0.2.2 from main.'
             }
             $releaseTag = "v$version"
             # A missing tag is expected. Avoid the nonzero --exit-code mode,
@@ -130,6 +130,11 @@ jobs:
           if ($LASTEXITCODE) { throw 'Dock reservation regression failed' }
           cargo test --locked -p medscustoms-config legacy_holiday_and_shimmer_settings_are_disabled_when_loaded
           if ($LASTEXITCODE) { throw 'Legacy appearance migration failed' }
+          if ((Test-Path apps/dock/src/holiday.rs) -or (Test-Path assets/holiday/frost.png)) { throw 'Removed seasonal renderer or frost asset is present' }
+          cargo test --locked -p medscustoms-shell media_mixer_tests
+          if ($LASTEXITCODE) { throw 'Media mixer identity or output routing regression failed' }
+          cargo test --locked -p medscustoms media_volume_uses_precise_mixer_readings_without_rebuilding_the_card
+          if ($LASTEXITCODE) { throw 'Media slider synchronization regression failed' }
           cargo test --locked -p medscustoms dock_styles_never_use_frost_or_lens_effects
           if ($LASTEXITCODE) { throw 'Dock material regression failed' }
           cargo test --locked -p medscustoms allowlist_uses_exact_source_identity
@@ -218,8 +223,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
           if ($env:PUBLISH_RELEASE -eq 'true') {
-            if ($env:RELEASE_TAG -cne 'v0.2.1' -or $env:GITHUB_REF_NAME -cne 'main') {
-              throw 'Publication is approved only for v0.2.1 from main.'
+            if ($env:RELEASE_TAG -cne 'v0.2.2' -or $env:GITHUB_REF_NAME -cne 'main') {
+              throw 'Publication is approved only for v0.2.2 from main.'
             }
             # Check the draft has every expected asset before it is exposed to
             # the in-app updater. Do not overwrite an existing public release.

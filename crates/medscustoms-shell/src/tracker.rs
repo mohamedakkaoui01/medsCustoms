@@ -1087,7 +1087,7 @@ pub(crate) fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..len.max(0) as usize])
 }
 
-fn window_aumid(hwnd: HWND) -> Option<String> {
+pub(crate) fn window_aumid(hwnd: HWND) -> Option<String> {
     // SAFETY: COM calls use pointers that remain valid for the duration of each call.
     let value = unsafe {
         let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;

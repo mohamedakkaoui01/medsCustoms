@@ -499,6 +499,25 @@ impl MenuBar {
     /// open; in the expanded vertical volume mixer, hovering an app column
     /// shows its full name.
     fn update_status_tip(&mut self, x: f32, y: f32) {
+        if self.panel == Some(Island::Music) {
+            let slider = self.island_hits.iter()
+                .find(|hit| hit.at(x, y) && matches!(hit.action, IslandAction::Volume(span) if span.horizontal));
+            let at = slider.map(|hit| {
+                let (l, t, r, b) = hit.bounds;
+                (Tip::MediaVolume, windows::Win32::Foundation::RECT {
+                    left: l as i32, top: t as i32, right: r.ceil() as i32, bottom: b.ceil() as i32,
+                })
+            });
+            if at.is_some() && self.status_tip.is_none() {
+                self.status_tip = StatusTip::new(self.hwnd);
+            }
+            let text = self.look.as_ref().and_then(|look| look.track.as_ref())
+                .and_then(crate::media::Track::volume_tip).unwrap_or_default();
+            if let Some(tip) = &mut self.status_tip {
+                tip.cover_rect(at, || text);
+            }
+            return;
+        }
         if self.panel == Some(Island::Volume) && !self.app_tip_zones.is_empty() {
             let app_at = if self.held.is_some() {
                 None
@@ -603,7 +622,7 @@ impl MenuBar {
                 Some(Tip::Weather) => {
                     weather.map_or_else(String::new, |(_, weather)| weather.tip.clone())
                 }
-                Some(Tip::AppVolume(_)) | None => String::new(),
+                Some(Tip::AppVolume(_)) | Some(Tip::MediaVolume) | None => String::new(),
             });
         }
     }

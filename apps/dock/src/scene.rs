@@ -50,7 +50,6 @@ use windows_numerics::{Vector2, Vector3};
 use crate::{
     appearance::{Glass, Look, Material},
     gfx::{Gfx, LabelBrush},
-    holiday::Holiday,
 };
 use medscustoms_shell::{
     app_badges::Badge,
@@ -99,8 +98,6 @@ pub struct SceneInput<'a> {
     /// Whether the Dock's continuous glass highlight is enabled.
     pub shimmer_enabled: bool,
     pub dock_style: medscustoms_config::DockStyle,
-    /// Whether it wears the Santa hat and the snow.
-    pub holiday_theme: bool,
     /// Shown above an icon dragged out of the dock.
     pub remove_label: Option<&'a LabelBrush>,
 }
@@ -188,8 +185,6 @@ pub struct Scene {
     indicator_size: f32,
     indicator_y: f32,
     frames: [Visual; 3],
-    /// The season's hat, snow and mist, over the glass and under the icons.
-    holiday: Option<Holiday>,
     outline: CompositionRoundedRectangleGeometry,
     rim_geometry: CompositionRoundedRectangleGeometry,
     bevel: Option<(CompositionRoundedRectangleGeometry, f32)>,
@@ -239,14 +234,7 @@ impl Scene {
     /// Starts or stops the dock shimmer right away, for transitions that only move windows
     /// (fullscreen hide and reveal) and may not draw another frame on an idle dock.
     pub fn set_shimmer_visible(&self, visible: bool) -> Result<()> {
-        self.show_holiday(visible)?;
         apply_shimmer(self.shimmer.as_ref(), visible)
-    }
-
-    fn show_holiday(&self, visible: bool) -> Result<()> {
-        self.holiday
-            .as_ref()
-            .map_or(Ok(()), |holiday| holiday.set_visible(visible))
     }
 
     /// Where the slot is drawn now, along the dock, in dock coordinates.
@@ -275,7 +263,6 @@ impl Scene {
             frame,
             shimmer_enabled,
             dock_style,
-            holiday_theme,
             ..
         } = *input;
         use medscustoms_config::DockStyle;
@@ -318,16 +305,6 @@ impl Scene {
         }
         layers.InsertAtTop(&glass)?;
         layers.InsertAtTop(&rim)?;
-        let holiday = Holiday::new(
-            gfx,
-            &layers,
-            &glass,
-            (layout.width, layout.height),
-            frame.edge,
-            scale,
-            holiday_theme,
-        )?;
-
         // Children are placed in window coordinates through `frame`.
         let content = c.CreateContainerVisual()?;
         let children = content.Children()?;
@@ -408,7 +385,6 @@ impl Scene {
             indicator_size,
             indicator_y: indicator_y(layout.height, scale),
             frames: [shadow_host.cast()?, glass.cast()?, rim.cast()?],
-            holiday,
             outline,
             rim_geometry,
             bevel,
@@ -599,7 +575,6 @@ impl Scene {
         let (slide_x, slide_y) = self.frame.outward(slide);
         self.root.SetOffset(v3(slide_x, slide_y))?;
         apply_shimmer(self.shimmer.as_ref(), visible)?;
-        self.show_holiday(visible)?;
         self.raise(drag.map(|drag| drag.index))?;
         self.place_merge(target.and_then(|index| {
             Some((
@@ -619,9 +594,6 @@ impl Scene {
         for frame in &self.frames {
             frame.SetSize(size)?;
             frame.SetOffset(offset)?;
-        }
-        if let Some(holiday) = &self.holiday {
-            holiday.apply((plate.x, plate.y), slide)?;
         }
         self.outline.SetSize(size)?;
         self.rim_geometry
