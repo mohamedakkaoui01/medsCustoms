@@ -563,8 +563,14 @@ impl MenuBar {
             let _ = controls.move_to(percent);
         }
         if span.horizontal {
-            if let Some(player) = self.player_volume_drag && let Some(media) = &self.media {
-                media.change_app_volume(player, crate::media::AppVolumeChange::Percent(percent));
+            if let Some(player) = self.player_volume_drag {
+                let arm = self.pending_player_volume.is_none();
+                self.pending_player_volume = Some((player, percent));
+                if arm {
+                    // Coalesce high-resolution pointer events just like the
+                    // endpoint slider, but keep a distinct target mailbox.
+                    unsafe { SetTimer(Some(self.hwnd), VOLUME_TIMER, 33, None); }
+                }
             }
             return; // NEVER send a media slider write to endpoint volume.
         }
@@ -591,6 +597,11 @@ impl MenuBar {
         // SAFETY: Our own short-lived drag timer.
         unsafe {
             let _ = KillTimer(Some(self.hwnd), VOLUME_TIMER);
+        }
+        if let Some((player, percent)) = self.pending_player_volume.take()
+            && let Some(media) = &self.media
+        {
+            media.change_app_volume(player, crate::media::AppVolumeChange::Percent(percent));
         }
         if let Some(percent) = self.pending_volume.take()
             && let Some(audio) = &mut self.audio

@@ -618,7 +618,8 @@ fn media_controls(source: &str) -> Vec<ISimpleAudioVolume> {
             let Ok(ctrl) = sessions.GetSession(idx) else { continue; };
             let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else { continue; };
             if ctrl2.IsSystemSoundsSession() == S_OK { continue; }
-            if !matches!(ctrl2.GetState().ok(), Some(AudioSessionStateActive | AudioSessionStateInactive)) { continue; }
+            let Ok(state) = ctrl2.GetState() else { continue; };
+            if state != AudioSessionStateActive && state != AudioSessionStateInactive { continue; }
             let Ok(pid) = ctrl2.GetProcessId() else { continue; };
             if pid == 0 { continue; }
             let Ok(volume) = ctrl.cast::<ISimpleAudioVolume>() else { continue; };

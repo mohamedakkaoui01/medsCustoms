@@ -57,7 +57,7 @@ jobs:
           # One-time owner-approved publication. A normal push, tag, or manual
           # build must not publish a release automatically.
           APPROVED_PUBLISH: >-
-            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.1.59: publish signed update' }}
+            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.2.0: publish signed MedShell update' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
@@ -68,8 +68,8 @@ jobs:
           $releaseTag = ''
           $publishRelease = $env:APPROVED_PUBLISH -eq 'true'
           if ($publishRelease) {
-            if ($version -cne '0.1.59' -or $env:GITHUB_REF_NAME -cne 'main') {
-              throw 'The explicit publication approval applies only to v0.1.59 from main.'
+            if ($version -cne '0.2.0' -or $env:GITHUB_REF_NAME -cne 'main') {
+              throw 'The explicit publication approval applies only to v0.2.0 from main.'
             }
             $releaseTag = "v$version"
             # A missing tag is expected. Avoid the nonzero --exit-code mode,
@@ -132,6 +132,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Legacy appearance migration failed' }
           cargo test --locked -p medscustoms allowlist_uses_exact_source_identity
           if ($LASTEXITCODE) { throw 'Media allowlist regression failed' }
+          cargo test --locked -p medscustoms-search narrowing_finds_what_a_full_search_finds
+          if ($LASTEXITCODE) { throw 'Search ranking regression failed' }
           cargo test --locked -p medscustoms-settings only_hash_named_owned_images_are_accepted
           if ($LASTEXITCODE) { throw 'Wallpaper identity regression failed' }
           cargo test --locked -p medscustoms-settings update_install_tests
@@ -212,8 +214,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
           if ($env:PUBLISH_RELEASE -eq 'true') {
-            if ($env:RELEASE_TAG -cne 'v0.1.59' -or $env:GITHUB_REF_NAME -cne 'main') {
-              throw 'Publication is approved only for v0.1.59 from main.'
+            if ($env:RELEASE_TAG -cne 'v0.2.0' -or $env:GITHUB_REF_NAME -cne 'main') {
+              throw 'Publication is approved only for v0.2.0 from main.'
             }
             # Check the draft has every expected asset before it is exposed to
             # the in-app updater. Do not overwrite an existing public release.

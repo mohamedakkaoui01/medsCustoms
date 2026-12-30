@@ -1021,6 +1021,12 @@ impl MenuBar {
         look.track = track;
         look.library = library;
         if timeline_only {
+            if let Some(volume) = look.track.as_ref().and_then(|track| track.app_volume)
+                && let Some(controls) = &mut self.volume_controls
+                && controls.horizontal
+            {
+                controls.paint(gfx, self.volume_target.unwrap_or(volume.percent))?;
+            }
             self.look = Some(look);
             return self.progress_tick(gfx);
         }

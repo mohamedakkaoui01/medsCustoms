@@ -242,7 +242,7 @@ impl Track {
         self.generation == other.generation
             && self.player == other.player
             && self.source_id == other.source_id
-            && self.app_volume == other.app_volume
+            && self.app_volume.map(|v| (v.level, v.muted)) == other.app_volume.map(|v| (v.level, v.muted))
             && self.players == other.players
             && self.title == other.title
             && self.artist == other.artist
@@ -1837,6 +1837,8 @@ mod native_probe {
             progress: Arc::new(AtomicBool::new(false)),
             progress_mask: AtomicU8::new(0),
             selection: Arc::new(Mutex::new(None)),
+            allowed_sources: Arc::new(Mutex::new(None)),
+            app_volume: Arc::new(Mutex::new(None)),
         };
         watch.show_progress(false);
         assert!(inbox.try_recv().is_err());

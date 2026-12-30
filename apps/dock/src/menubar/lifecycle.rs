@@ -241,6 +241,7 @@ impl MenuBar {
             seek_gesture: None,
             suppress_seek_release: false,
             pending_volume: None,
+            pending_player_volume: None,
             volume_target: None,
             wheel_remainder: 0.0,
             wheel_level: None,

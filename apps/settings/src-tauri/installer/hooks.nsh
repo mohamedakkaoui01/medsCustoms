@@ -85,7 +85,7 @@
   !insertmacro MEDSCUSTOMS_STOP_DOCK
   ${If} $MedsCustomsDockStopped <> 1
     SetErrorLevel 2
-    Abort "medsCustoms is still running. Installation stopped before replacing app files. Close medsCustoms and try again."
+    Abort "MedShell is still running. Installation stopped before replacing app files. Close MedShell and try again."
   ${EndIf}
 !macroend
 
@@ -94,7 +94,7 @@
     Push "$APPDATA\medsCustoms"
     Call MedsCustomsApplyPrivacyPreferences
     ${If} ${Errors}
-      Abort "Could not save privacy preferences. medsCustoms has not been started."
+      Abort "Could not save privacy preferences. MedShell has not been started."
     ${EndIf}
   ${EndIf}
   ; Updates keep whatever the user chose in Settings.
@@ -109,7 +109,7 @@
   !insertmacro MEDSCUSTOMS_STOP_DOCK
   ${If} $MedsCustomsTaskbarRestored <> 1
     SetErrorLevel 2
-    Abort "Windows taskbar restoration could not be verified. Uninstall stopped before removing medsCustoms or recovery data. Retry when Explorer is responding."
+    Abort "Windows taskbar restoration could not be verified. Uninstall stopped before removing MedShell or recovery data. Retry when Explorer is responding."
   ${EndIf}
   ; Removes the logon task (and an older Run entry), which would otherwise
   ; keep pointing at the deleted medscustoms.exe. Updates keep it.

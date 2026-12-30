@@ -1129,6 +1129,7 @@ pub struct MenuBar {
     seek_gesture: Option<SeekGesture>,
     suppress_seek_release: bool,
     pending_volume: Option<u8>,
+    pending_player_volume: Option<(u64, u8)>,
     volume_target: Option<u8>,
     /// What the wheel has not yet turned into a whole percent, and the last
     /// level it set.

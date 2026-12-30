@@ -337,7 +337,7 @@ pub fn run(dock_id: u32) -> Result<()> {
         let window = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             search_link::SEARCH_WINDOW_CLASS,
-            w!("medsCustoms Search"),
+            w!("MedShell Search"),
             WS_POPUP,
             0,
             0,
