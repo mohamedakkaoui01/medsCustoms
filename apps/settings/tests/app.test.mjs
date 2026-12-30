@@ -3987,33 +3987,39 @@ test("every Dock card is drawn beside its switch, even while all are off", () =>
   );
 });
 
-test("the answer of a publish is only shown for the mascot it was about", async () => {
+test("mascot maker supports local import and export without public publishing", async () => {
   const t = texts.en;
-  const [first, second] = [{ name: "First" }, { name: "Second" }];
-  for (const other of [false, true]) {
-    let answer;
-    const view = fixture("mascotMaker", { mascotDesign: first }, undefined, {
-      publish: () =>
-        new Promise((done) => {
-          answer = done;
-        }),
-    });
-    await view.mount();
-    const button = (text) =>
+  const first = { name: "First" };
+  let publishes = 0;
+  const view = fixture("mascotMaker", { mascotDesign: first }, undefined, {
+    publish: () => { publishes++; },
+  });
+  const cleanup = await view.mount();
+  try {
+    const button = (label) =>
       [...elements(view.render())].find(
         (node) =>
-          node.type === "button" && renderToStaticMarkup(node).includes(text),
+          node.type === "button" && renderToStaticMarkup(node).includes(label),
       );
-    button(t.mascotPublish.replace("{name}", "First")).props.onClick();
-    if (other) view.external({ mascotDesign: second });
-    view.render();
-    answer({ id: "1", mine: true, status: "pending", feedback: null });
-    await settle();
-    assert.equal(Boolean(button(t.mascotPublishedRemove)), !other);
-    assert.equal(
-      Boolean(button(t.mascotPublish.replace("{name}", "Second"))),
-      other,
+    assert.equal(button(t.mascotPublish.replace("{name}", first.name)), undefined);
+    assert.equal(button(t.mascotPublishedRemove), undefined);
+    assert.ok(button(t.mascotMakeShare), "saved mascot can be exported locally");
+
+    const paste = [...elements(view.render())].find(
+      (node) => node.type === "textarea" && node.props["aria-label"] === t.mascotMakePaste,
     );
+    assert.ok(paste);
+    assert.equal(button(t.mascotMakeShow).props.disabled, true);
+    paste.props.onChange({ target: { value: JSON.stringify({ name: "Second" }) } });
+    assert.equal(button(t.mascotMakeShow).props.disabled, false);
+    button(t.mascotMakeShow).props.onClick();
+    await settle();
+    assert.ok(renderToStaticMarkup(view.render()).includes("Second"));
+    button(t.mascotMakeUse).props.onClick();
+    assert.ok(renderToStaticMarkup(view.render()).includes(t.mascotInUse.replace("{name}", "Second")));
+    assert.equal(publishes, 0);
+  } finally {
+    cleanup();
   }
 });
 
@@ -4070,9 +4076,9 @@ test("mascot maker requires a description to copy the prompt and uses text shimm
 
 test("sidebar feature spotlight guides users to new features, supports minimalist multi-release rotation, and scrolls directly to the target", async () => {
   const t = texts.en;
-  const { pendingAnnouncements, FEATURE_ANNOUNCEMENTS } = await import(
-    "../src/whatsNew.ts"
-  );
+  // Use the fixture loader so asset imports resolve the same way as in App.
+  const view = fixture("system", { mascot: false, mascotDesign: null });
+  const { pendingAnnouncements, FEATURE_ANNOUNCEMENTS } = view.module("whatsNew.ts");
 
   // Multi-release filtering & ordering.
   const catalog = [
@@ -4110,7 +4116,7 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
   );
 
   // Minimalist multi-announcement dots (no 1/2 counter), hover pause, and dismissal callback.
-  const { FeatureSpotlight } = await import("../src/FeatureSpotlight.tsx");
+  const { FeatureSpotlight } = view.module("FeatureSpotlight.tsx");
   let jumpedTo = null;
   let dismissedId = null;
   const pauseStates = [];
@@ -4147,8 +4153,7 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
   dismissBtn.props.onClick();
   assert.equal(dismissedId, "custom-mascots-0.1.55");
 
-  // Live App sidebar renders the spotlight above GitHub, opens Dock -> MascotMaker, and scrolls to it.
-  const view = fixture("system", { mascot: false, mascotDesign: null });
+  // Live App sidebar renders the spotlight above the version label, opens Dock -> MascotMaker, and scrolls to it.
   const prevDocument = globalThis.document;
   const scrollCalls = [];
   const fakeAnchor = {
@@ -4192,9 +4197,11 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
     );
     const sidebarHtml = renderToStaticMarkup(sidebar);
     assert.ok(
-      sidebarHtml.indexOf('data-spotlight-id="custom-mascots-0.1.55"') <
-        sidebarHtml.indexOf(t.githubTitle),
-      "spotlight card sits above the GitHub card",
+      sidebarHtml.includes('data-spotlight-id="custom-mascots-0.1.55"') &&
+        sidebarHtml.includes('class="sidebar-version"') &&
+        sidebarHtml.indexOf('data-spotlight-id="custom-mascots-0.1.55"') <
+          sidebarHtml.indexOf('class="sidebar-version"'),
+      "spotlight card sits above the version label",
     );
 
     const action = [...elements(rendered)].find(
