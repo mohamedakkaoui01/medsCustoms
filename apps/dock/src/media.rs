@@ -199,6 +199,8 @@ impl RepeatMode {
 pub struct Track {
     generation: u64,
     pub player: u64,
+    pub source_id: String,
+    pub app_volume: Option<medscustoms_shell::status::Volume>,
     pub players: Vec<Player>,
     pub title: String,
     pub artist: String,
@@ -239,6 +241,8 @@ impl Track {
     pub fn same_content(&self, other: &Self) -> bool {
         self.generation == other.generation
             && self.player == other.player
+            && self.source_id == other.source_id
+            && self.app_volume == other.app_volume
             && self.players == other.players
             && self.title == other.title
             && self.artist == other.artist
@@ -273,6 +277,7 @@ impl Track {
 impl Track {
     pub fn test_fixture() -> Self {
         Self {
+            app_volume: Some(medscustoms_shell::status::Volume { percent: 50, muted: false, level: 2 }),
             title: "A deliberately long track title for clipping".into(),
             artist: "Artist".into(),
             playing: true,
@@ -397,6 +402,8 @@ pub struct Watch {
     progress: Arc<AtomicBool>,
     progress_mask: AtomicU8,
     selection: Arc<Mutex<Option<(u64, u64)>>>,
+    allowed_sources: Arc<Mutex<Option<Vec<String>>>>,
+    app_volume: Arc<Mutex<Option<(u64, AppVolumeChange)>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -411,11 +418,23 @@ struct SeekMailbox {
     serial: u64,
     completed: Option<(u64, bool)>,
 }
+#[derive(Clone, Copy)]
+pub enum AppVolumeChange {
+    Percent(u8),
+    ToggleMute,
+}
+
+fn source_allowed(allowed: Option<&[String]>, id: &str) -> bool {
+    allowed.is_none_or(|list| list.iter().any(|source| source.eq_ignore_ascii_case(id)))
+}
+
 struct Requests {
     buttons: Receiver<(u64, Control)>,
     local: Receiver<LocalCommand>,
     seek: Arc<Mutex<SeekMailbox>>,
     selection: Arc<Mutex<Option<(u64, u64)>>>,
+    allowed_sources: Arc<Mutex<Option<Vec<String>>>>,
+    app_volume: Arc<Mutex<Option<(u64, AppVolumeChange)>>>,
 }
 
 impl Watch {
@@ -439,6 +458,8 @@ impl Watch {
             progress: Arc::new(AtomicBool::new(false)),
             progress_mask: AtomicU8::new(0),
             selection: Arc::new(Mutex::new(None)),
+            allowed_sources: Arc::new(Mutex::new(None)),
+            app_volume: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -452,11 +473,15 @@ impl Watch {
         let (local_commands, local_rx) = mpsc::sync_channel(8);
         let seek = Arc::new(Mutex::new(SeekMailbox::default()));
         let selection = Arc::new(Mutex::new(None));
+        let allowed_sources = Arc::new(Mutex::new(None));
+        let app_volume = Arc::new(Mutex::new(None));
         let requests = Requests {
             buttons: requests,
             local: local_rx,
             seek: seek.clone(),
             selection: selection.clone(),
+            allowed_sources: allowed_sources.clone(),
+            app_volume: app_volume.clone(),
         };
         let events = Events {
             wake,
@@ -497,7 +522,25 @@ impl Watch {
             progress,
             progress_mask: AtomicU8::new(0),
             selection,
+            allowed_sources,
+            app_volume,
         })
+    }
+
+    pub fn set_allowed_sources(&self, sources: Option<Vec<String>>) {
+        if let Ok(mut allowed) = self.allowed_sources.lock() && *allowed != sources {
+            *allowed = sources;
+            self.events.mark(SESSION);
+        }
+    }
+
+    /// The target is the exact player shown at the beginning of the gesture.
+    /// Never writes endpoint/master volume.
+    pub fn change_app_volume(&self, player: u64, change: AppVolumeChange) {
+        if let Ok(mut pending) = self.app_volume.lock() {
+            *pending = Some((player, change));
+            self.events.mark(0);
+        }
     }
 
     pub fn snapshot(&self) -> Option<Track> {
@@ -706,6 +749,7 @@ struct Current {
     session: Session,
     choice: Candidate,
     name: String,
+    source_id: String,
     dirty: Arc<AtomicU8>,
     playback_order: Arc<AtomicU64>,
     track_event: Option<i64>,
@@ -725,11 +769,8 @@ impl Current {
     fn new(session: Session, id: u64, events: &Events) -> Self {
         let dirty = Arc::new(AtomicU8::new(TRACK | PLAYBACK));
         let playback_order = Arc::new(AtomicU64::new(0));
-        let name = session
-            .SourceAppUserModelId()
-            .ok()
-            .map(|id| source_name(&id.to_string_lossy()))
-            .unwrap_or_default();
+        let source_id = session.SourceAppUserModelId().map(|id| id.to_string_lossy()).unwrap_or_default();
+        let name = source_name(&source_id);
         let track = events.clone();
         let playback = events.clone();
         let track_dirty = dirty.clone();
@@ -760,6 +801,7 @@ impl Current {
                 ..Default::default()
             },
             name,
+            source_id,
             dirty,
             playback_order,
             track_event,
@@ -911,6 +953,8 @@ impl Current {
         Some(Track {
             generation,
             player: self.choice.id,
+            source_id: self.source_id.clone(),
+            app_volume: None,
             players: Vec::new(),
             title: self.title.clone(),
             artist: self.artist.clone(),
@@ -1141,7 +1185,20 @@ fn run(
     };
 
     events.mark(SESSION);
-    while inbox.recv().is_ok() && window.load(Ordering::Acquire) != 0 {
+    let mut last_volume_read = Instant::now() - Duration::from_secs(2);
+    let mut volume_player = None;
+    let mut cached_volume = None;
+    loop {
+        // Only refresh CoreAudio while a visible player consumer wants detail.
+        let wake = if progress.load(Ordering::Acquire) && volume_player.is_some() {
+            match inbox.recv_timeout(Duration::from_millis(750)) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => false,
+            }
+        } else {
+            inbox.recv().is_ok()
+        };
+        if !wake || window.load(Ordering::Acquire) == 0 { break; }
         let dirty = events.dirty.swap(0, Ordering::AcqRel);
         let mut local_requested_focus = false;
 
@@ -1268,6 +1325,7 @@ fn run(
             }
             initialized = true;
         }
+        let allowed = requests.allowed_sources.lock().ok().and_then(|list| list.clone());
         let mut external_started_playing = false;
         for player in &mut players {
             let changed = player.dirty.swap(0, Ordering::AcqRel);
@@ -1280,7 +1338,7 @@ fn run(
                     .and_then(|info| info.PlaybackStatus())
                     .ok();
                 let now_playing = status == Some(Status::Playing);
-                if now_playing && !was_playing {
+                if now_playing && !was_playing && source_allowed(allowed.as_deref(), &player.source_id) {
                     external_started_playing = true;
                 }
                 player.choice.observe(
@@ -1298,7 +1356,7 @@ fn run(
             local_candidate.observe(local_visible, false, local_candidate.started);
         }
 
-        let mut candidates: Vec<_> = players.iter().map(|player| player.choice).collect();
+        let mut candidates: Vec<_> = players.iter().filter(|player| source_allowed(allowed.as_deref(), &player.source_id)).map(|player| player.choice).collect();
         if local_visible {
             candidates.push(local_candidate);
         }
@@ -1334,7 +1392,7 @@ fn run(
         }
         let mut available: Vec<_> = players
             .iter()
-            .filter(|player| player.choice.available)
+            .filter(|player| player.choice.available && source_allowed(allowed.as_deref(), &player.source_id))
             .map(|player| Player {
                 id: player.choice.id,
                 name: player.name.clone(),
@@ -1359,6 +1417,29 @@ fn run(
             active.update_track();
             active.needs_track = false;
         }
+        let volume_request = requests.app_volume.lock().ok().and_then(|mut request| request.take());
+        let target = volume_request.filter(|(id, _)| Some(*id) == selected);
+        let mut volume_dirty = false;
+        if let Some((_, change)) = target {
+            if selected == Some(LOCAL_PLAYER_ID) && local_visible {
+                local.change_app_volume(change);
+            } else if let Some(active) = current.as_ref()
+                && let Some(manager) = &manager
+                && session_is_live(manager, &active.session)
+            {
+                medscustoms_shell::status::change_media_app_volume(&active.source_id, match change {
+                    AppVolumeChange::Percent(percent) => Some(percent),
+                    AppVolumeChange::ToggleMute => None,
+                });
+            }
+            volume_dirty = true;
+        }
+        if volume_player != selected || volume_dirty || last_volume_read.elapsed() >= Duration::from_millis(750) {
+            cached_volume = current.as_ref().and_then(|active|
+                medscustoms_shell::status::media_app_volume(&active.source_id));
+            last_volume_read = Instant::now();
+            volume_player = selected;
+        }
         let latest = if selected == Some(LOCAL_PLAYER_ID) && local_visible {
             let mut track = local.snapshot(progress);
             track.players = available;
@@ -1369,6 +1450,7 @@ fn run(
                 .and_then(|active| active.snapshot(generation, progress))
                 .map(|mut track| {
                     track.players = available;
+                    track.app_volume = cached_volume;
                     track
                 })
         };
@@ -1498,6 +1580,15 @@ mod native_probe {
             "{explorer}"
         );
         assert_eq!(source_name("medsCustoms.NoSuchApp"), "medsCustoms");
+    }
+
+    #[test]
+    fn allowlist_uses_exact_source_identity() {
+        let allowed = vec!["Spotify.exe".to_string()];
+        assert!(source_allowed(None, "anything"));
+        assert!(!source_allowed(Some(&[]), "anything"));
+        assert!(source_allowed(Some(&allowed), "spotify.EXE"));
+        assert!(!source_allowed(Some(&allowed), "FakeSpotify.exe"));
     }
 
     #[test]

@@ -493,7 +493,9 @@ fn modified(path: &Path) -> Option<SystemTime> {
 fn chosen_appearance(theme: SearchTheme, appearance: Appearance) -> Appearance {
     match theme {
         SearchTheme::Dock => appearance,
-        SearchTheme::Windows => Appearance::Auto,
+        SearchTheme::Windows | SearchTheme::Matte => Appearance::Auto,
+        SearchTheme::Frosted => Appearance::Frosted,
+        SearchTheme::Clear => Appearance::Clear,
         SearchTheme::Light => Appearance::Light,
         SearchTheme::Dark => Appearance::Dark,
     }
@@ -521,7 +523,7 @@ fn look(config: &SearchConfig, appearance: Appearance, tiles: Option<tiles::Styl
     let system_light = uses_light_theme();
     let chosen = chosen_appearance(config.theme, appearance);
     let theme = medscustoms_config::resolve(chosen, system_light, transparency_enabled());
-    let glass = if config.glass {
+    let glass = if config.glass && config.theme != SearchTheme::Matte {
         theme.glass
     } else {
         Glass::Solid

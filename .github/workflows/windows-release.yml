@@ -128,6 +128,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'AppBar reservation regression failed' }
           cargo test --locked -p medscustoms reservation_tests
           if ($LASTEXITCODE) { throw 'Dock reservation regression failed' }
+          cargo test --locked -p medscustoms-config legacy_holiday_and_shimmer_settings_are_disabled_when_loaded
+          if ($LASTEXITCODE) { throw 'Legacy appearance migration failed' }
+          cargo test --locked -p medscustoms allowlist_uses_exact_source_identity
+          if ($LASTEXITCODE) { throw 'Media allowlist regression failed' }
+          cargo test --locked -p medscustoms-settings only_hash_named_owned_images_are_accepted
+          if ($LASTEXITCODE) { throw 'Wallpaper identity regression failed' }
           cargo test --locked -p medscustoms-settings update_install_tests
           if ($LASTEXITCODE) { throw 'Update concurrency regression failed' }
 
@@ -176,7 +182,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: medsCustoms-Windows-x64
+          name: MedShell-Windows-x64
           path: upload/
           if-no-files-found: error
 
@@ -191,6 +197,7 @@ jobs:
           $setup = @(Get-ChildItem upload -File -Filter '*-setup.exe')
           if ($setup.Count -ne 1) { throw 'Expected exactly one signed installer' }
           Copy-Item -LiteralPath $setup[0].FullName -Destination 'upload/medsCustoms-setup.exe'
+          Copy-Item -LiteralPath $setup[0].FullName -Destination 'upload/MedShell-setup.exe'
           $assets = (Get-ChildItem upload -File).FullName
           if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $targetArgs = @('--verify-tag')
@@ -201,7 +208,7 @@ jobs:
             # created only when the draft is published.
             $targetArgs = @('--target', $env:GITHUB_SHA)
           }
-          gh release create $env:RELEASE_TAG @assets --repo $env:GITHUB_REPOSITORY @targetArgs --draft --title "medsCustoms $env:RELEASE_TAG" --generate-notes
+          gh release create $env:RELEASE_TAG @assets --repo $env:GITHUB_REPOSITORY @targetArgs --draft --title "MedShell $env:RELEASE_TAG" --generate-notes
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
           if ($env:PUBLISH_RELEASE -eq 'true') {

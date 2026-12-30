@@ -1,7 +1,7 @@
 import type { SectionId } from "./icons";
 import type { Texts } from "./i18n";
 
-export type SpotlightTarget = "mascot-maker";
+export type SpotlightTarget = "dock-style";
 
 export interface FeatureAnnouncementMeta {
   /** Stable unique identifier stored once the user opens or dismisses it. */
@@ -31,13 +31,12 @@ export const SPOTLIGHT_ROTATE_MS = 5500;
  */
 export const FEATURE_CATALOG: readonly FeatureAnnouncementMeta[] = [
   {
-    id: "custom-mascots-0.1.55",
-    since: "0.1.55",
+    id: "dock-styles-0.2.0",
+    since: "0.2.0",
     section: "dock",
-    target: "mascot-maker",
-    titleKey: "whatsNewCustomMascotTitle",
-    bodyKey: "whatsNewCustomMascotBody",
-    heroTitle: "Create your own Dock mascot",
-    href: "/mascots",
+    target: "dock-style",
+    titleKey: "whatsNewDockStylesTitle",
+    bodyKey: "whatsNewDockStylesBody",
+    heroTitle: "A new look for your Dock",
   },
 ];

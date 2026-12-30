@@ -84,6 +84,47 @@ pub(super) fn lens_bevel_stops(light: bool) -> &'static [(f32, Color)] {
 }
 
 impl Theme {
+    /// Clean, non-reflective Dock plate, independent of popup/menu materials.
+    pub(super) fn dock_surface(mut self, style: medscustoms_config::DockStyle) -> Self {
+        use medscustoms_config::DockStyle;
+        self.lens = false;
+        self.sheen = 0;
+        let light = self.light;
+        let translucent = self.glass.is_translucent();
+        self.tint = match style {
+            DockStyle::Clean => if light {
+                rgba(240, 241, 244, if translucent { 144 } else { 255 })
+            } else {
+                rgba(29, 30, 34, if translucent { 168 } else { 255 })
+            },
+            DockStyle::Soft => if light {
+                rgba(250, 250, 252, if translucent { 195 } else { 255 })
+            } else {
+                rgba(45, 46, 50, if translucent { 210 } else { 255 })
+            },
+            DockStyle::Solid => {
+                self.glass = Glass::Solid;
+                if light { rgba(238, 238, 242, 255) } else { rgba(29, 30, 34, 255) }
+            }
+            DockStyle::Outline => {
+                if translucent { self.glass = Glass::Translucent; }
+                if light {
+                    rgba(238, 238, 242, if translucent { 40 } else { 255 })
+                } else {
+                    rgba(20, 20, 25, if translucent { 72 } else { 255 })
+                }
+            }
+        };
+        let border = match style {
+            DockStyle::Outline => 160,
+            DockStyle::Solid => 28,
+            _ => 64,
+        };
+        self.rim = [border; 4];
+        self
+    }
+
+
     pub fn group_style(self) -> crate::gfx::GroupStyle {
         crate::gfx::GroupStyle {
             fill: self.tint,

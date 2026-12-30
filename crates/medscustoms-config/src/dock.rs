@@ -21,6 +21,18 @@ pub struct DockGroup {
     pub apps: Vec<String>,
 }
 
+/// Independent visual treatment of the Dock plate; never changes screen geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockStyle {
+    Soft,
+    Solid,
+    Outline,
+    #[default]
+    #[serde(other)]
+    Clean,
+}
+
 /// What the icons' tiles are made of, on the Dock and in the launcher.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

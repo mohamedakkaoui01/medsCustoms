@@ -138,6 +138,7 @@ impl MenuBar {
         {
             if let Some(volume) = volume
                 && let Some(controls) = &mut self.volume_controls
+                && !controls.horizontal
             {
                 controls.paint(gfx, self.volume_target.unwrap_or(volume.percent))?;
             }
@@ -420,6 +421,12 @@ impl MenuBar {
                             entry.session.muted = next;
                         }
                     }
+                }
+                IslandAction::PlayerMute(player) => {
+                    if let Some(media) = &self.media {
+                        media.change_app_volume(player, crate::media::AppVolumeChange::ToggleMute);
+                    }
+                    return Ok(());
                 }
                 IslandAction::Mute => {
                     if let Some(audio) = &mut self.audio {

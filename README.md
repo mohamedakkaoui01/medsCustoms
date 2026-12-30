@@ -1,4 +1,4 @@
-# medsCustoms
+# MedShell
 
 A customizable Windows dock, menu bar, Dynamic Island, desktop widgets and universal search, with support for in-app updates.
 
@@ -12,7 +12,7 @@ This link automatically follows the latest published stable release. An installe
 
 ### Already installed?
 
-Open medsCustoms Settings → System → Updates to check for and install new signed releases. If your current installation predates the updater signing setup, install the signed installer once first.
+Open MedShell Settings → System → Updates to check for and install new signed releases. If your current installation predates the updater signing setup, install the signed installer once first.
 
 ## Features
 

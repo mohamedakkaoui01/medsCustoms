@@ -335,6 +335,7 @@ impl App {
             scale: monitor.scale,
             look: crate::appearance::current(),
             holiday_theme: self.config.holiday_theme,
+            dock_style: self.config.dock_style,
             bin_full: self.bin_full,
             // Its reserved strip follows hiding: rebuilt when that changes.
             auto_hide: self.config.auto_hide,
@@ -499,8 +500,9 @@ impl App {
                 theme,
                 scale,
                 frame: window_frame,
-                shimmer_enabled: self.config.dock_shimmer,
-                holiday_theme: self.config.holiday_theme,
+                dock_style: self.config.dock_style,
+                shimmer_enabled: false,
+                holiday_theme: false,
                 remove_label: self.remove_label.as_ref(),
             },
         )?;

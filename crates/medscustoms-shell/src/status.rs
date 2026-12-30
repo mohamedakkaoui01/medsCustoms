@@ -600,6 +600,84 @@ pub fn set_app_audio_mute(pids: &[u32], muted: bool) -> bool {
     })
 }
 
+/// Resolve a media session by its Windows source identity, never by its
+/// localized display name. Unknown and ambiguous applications expose no slider.
+fn media_controls(source: &str) -> Vec<ISimpleAudioVolume> {
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    let source = source.trim();
+    let source = source.strip_prefix("shell:AppsFolder\\").unwrap_or(source);
+    if source.is_empty() { return Vec::new(); }
+    let Some(sessions) = default_session_enumerator() else { return Vec::new(); };
+    let mut exact = Vec::new();
+    let mut by_exe = Vec::new();
+    // SAFETY: Called on the media MTA; only live, non-system CoreAudio
+    // controls and read-only process identity queries are used.
+    unsafe {
+        let Ok(count) = sessions.GetCount() else { return Vec::new(); };
+        for idx in 0..count {
+            let Ok(ctrl) = sessions.GetSession(idx) else { continue; };
+            let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else { continue; };
+            if ctrl2.IsSystemSoundsSession() == S_OK { continue; }
+            if !matches!(ctrl2.GetState().ok(), Some(AudioSessionStateActive | AudioSessionStateInactive)) { continue; }
+            let Ok(pid) = ctrl2.GetProcessId() else { continue; };
+            if pid == 0 { continue; }
+            let Ok(volume) = ctrl.cast::<ISimpleAudioVolume>() else { continue; };
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { continue; };
+            let mut buffer = [0u16; 1024];
+            let mut len = buffer.len() as u32;
+            let aumid = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buffer.as_mut_ptr())))
+                .is_ok().then(|| String::from_utf16_lossy(&buffer[..len.saturating_sub(1) as usize]));
+            len = buffer.len() as u32;
+            let path = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len)
+                .is_ok().then(|| String::from_utf16_lossy(&buffer[..len as usize]));
+            let _ = CloseHandle(process);
+            if aumid.as_ref().is_some_and(|id| source.eq_ignore_ascii_case(id))
+                || path.as_ref().is_some_and(|path| source.eq_ignore_ascii_case(path)) {
+                exact.push(volume);
+            } else if let Some(path) = path
+                && !source.contains(['\\', '/', ':', '!'])
+                && std::path::Path::new(&path).file_name().and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case(source)
+                        || name.strip_suffix(".exe").is_some_and(|stem| stem.eq_ignore_ascii_case(source)))
+            {
+                by_exe.push((path.to_ascii_lowercase(), volume));
+            }
+        }
+    }
+    if !exact.is_empty() { return exact; }
+    if let Some((first, _)) = by_exe.first()
+        && by_exe.iter().all(|(path, _)| path == first) {
+        return by_exe.into_iter().map(|(_, volume)| volume).collect();
+    }
+    Vec::new()
+}
+
+pub fn media_app_volume(source: &str) -> Option<Volume> {
+    let volume = media_controls(source).into_iter().next()?;
+    // SAFETY: The control is a live COM object on this apartment.
+    unsafe {
+        let percent = (volume.GetMasterVolume().ok()?.clamp(0.0, 1.0) * 100.0).round() as u8;
+        let muted = volume.GetMute().ok()?.as_bool();
+        Some(Volume { percent, muted, level: if muted || percent == 0 { 0 } else { 1 + (percent - 1) / 34 } })
+    }
+}
+
+pub fn change_media_app_volume(source: &str, percent: Option<u8>) {
+    let controls = media_controls(source);
+    // SAFETY: All controls were matched against the source identity above.
+    unsafe {
+        let muted = controls.first().and_then(|v| v.GetMute().ok()).map(|v| !v.as_bool());
+        for control in controls {
+            if let Some(percent) = percent {
+                let _ = control.SetMasterVolume(f32::from(percent.min(100)) / 100.0, core::ptr::null());
+                if percent > 0 { let _ = control.SetMute(false, core::ptr::null()); }
+            } else if let Some(muted) = muted {
+                let _ = control.SetMute(muted, core::ptr::null());
+            }
+        }
+    }
+}
+
 /* ------------------------------------------------------ Taskbar buttons */
 
 /// Cached physical container of the default output. Query from a background

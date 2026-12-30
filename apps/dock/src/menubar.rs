@@ -538,7 +538,7 @@ impl Look {
                 let several = self.track.as_ref().is_some_and(|t| t.players.len() > 1);
                 PLAYER_CARD_HEIGHT + if several { PLAYER_SOURCE_HEIGHT } else { 0.0 }
             }
-            PlayerStyle::Classic => 180.0,
+            PlayerStyle::Classic => 210.0,
         }
     }
 
@@ -663,6 +663,7 @@ pub(crate) enum IslandAction {
     ToggleVerticalMixer,
     Seek(Span),
     Mute,
+    PlayerMute(u64),
     Refresh,
     ScrollUsage(i8),
     ToggleLibrary,
@@ -1124,6 +1125,7 @@ pub struct MenuBar {
     cover: Option<(CoverKey, CompositionSurfaceBrush)>,
     popup_cover: Option<(CoverKey, CompositionSurfaceBrush)>,
     volume_drag: Option<VolumeTrack>,
+    player_volume_drag: Option<u64>,
     seek_gesture: Option<SeekGesture>,
     suppress_seek_release: bool,
     pending_volume: Option<u8>,

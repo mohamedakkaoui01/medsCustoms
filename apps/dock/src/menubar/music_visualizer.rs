@@ -2,6 +2,7 @@
 use anyhow::Result;
 use medscustoms_shell::{audio_meter, system};
 use windows_numerics::Vector3;
+use windows::{Foundation::TimeSpan, core::h};
 
 use super::{MUSIC_LEVELS_CHANGED, MenuBar};
 
@@ -11,7 +12,7 @@ impl MenuBar {
             && !self.music_bars.is_empty()
             && self.look.as_ref().is_some_and(|look| {
                 look.widgets.music_visualizer
-                    && look.track.as_ref().is_some_and(|track| track.playing)
+                    && look.track.as_ref().is_some_and(|track| track.playing && track.app_volume.is_none_or(|volume| !volume.muted && volume.percent > 0))
                     && look
                         .status
                         .volume
@@ -74,11 +75,19 @@ pub(super) fn paint_levels(
     levels: [u8; 4],
 ) -> Result<()> {
     for (bar, level) in bars.iter().zip(levels) {
-        bar.SetScale(Vector3::new(
-            1.0,
-            0.2 + f32::from(level.min(32)) * 0.025,
-            1.0,
-        ))?;
+        let target = Vector3::new(1.0, 0.2 + f32::from(level.min(32)) * 0.025, 1.0);
+        if system::animations_enabled() && level != 0 {
+            // Composition interpolates between actual peak readings without
+            // rebuilding the visual tree, including between 30-Hz samples.
+            let compositor = bar.Compositor()?;
+            let animation = compositor.CreateVector3KeyFrameAnimation()?;
+            animation.InsertKeyFrame(1.0, target)?;
+            animation.SetDuration(TimeSpan { Duration: 450_000 })?;
+            bar.StartAnimation(h!("Scale"), &animation)?;
+        } else {
+            bar.StopAnimation(h!("Scale"))?;
+            bar.SetScale(target)?;
+        }
     }
     Ok(())
 }

@@ -8,12 +8,10 @@
 
 mod desktop_date;
 mod diagnostics;
-mod mascot_gallery;
-mod mascot_maker;
-mod mascot_reference;
 mod navigation;
 mod search;
 mod wallpapers;
+mod media_apps;
 mod weather;
 mod weather_cities;
 mod weather_locality;
@@ -73,14 +71,13 @@ async fn set_config(
     preview_mascot: Option<bool>,
 ) -> Result<Config, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let preview_mascot =
-            preview_mascot.unwrap_or(false) && patch.contains_key("mascotCharacter");
+        let _ = preview_mascot; // Accept legacy callers without reactivating retired visuals.
         let config = medscustoms_config::update_preferences(&medscustoms_config::default_path(), patch)
             .map_err(|error| {
                 medscustoms_shell::log::line(&format!("guardar ajustes: {error}"));
                 error.to_string()
             })?;
-        dock_link::notify_config_changed_with_preview(preview_mascot);
+        dock_link::notify_config_changed_with_preview(false);
         Ok(config)
     })
     .await
@@ -480,15 +477,7 @@ fn handle_launch(app: &AppHandle, args: &[String]) {
     if weather {
         app.state::<navigation::Navigation>().request_weather();
     }
-    let linked = mascot_gallery::linked_from(args.iter().cloned());
-    let shows_mascot = linked.is_some();
-    if let Some(id) = linked {
-        app.state::<mascot_gallery::Linked>().set(id);
-    }
     show_window(app, navigation::display_point(args));
-    if shows_mascot {
-        let _ = app.emit(mascot_gallery::EVENT, ());
-    }
     // A window just opened reads the section for itself.
     if let Some(section) = section {
         let _ = app.emit("show-section", section);
@@ -533,14 +522,9 @@ fn main() {
         .manage(navigation::Navigation::new(
             env::args().any(|arg| arg == navigation::WEATHER_ARG),
         ))
-        .manage(mascot_maker::Making::default())
-        .manage(mascot_gallery::Linked::default())
         .manage(weather::LocationRequest::default())
         .manage(weather_cities::CitySearch::default())
         .setup(move |app| {
-            if let Some(id) = mascot_gallery::linked_from(env::args()) {
-                app.state::<mascot_gallery::Linked>().set(id);
-            }
             if background {
                 tauri::async_runtime::spawn(update_in_background(app.handle().clone()));
             } else {
@@ -568,17 +552,6 @@ fn main() {
             desktop_date::desktop_date_preview,
             desktop_date::pick_date_font,
             desktop_date::date_fonts,
-            mascot_maker::mascot_makers,
-            mascot_maker::create_mascot,
-            mascot_maker::cancel_mascot,
-            mascot_maker::read_mascot,
-            mascot_maker::mascot_instructions,
-            mascot_maker::mascot_correction,
-            mascot_gallery::publish_mascot,
-            mascot_gallery::unpublish_mascot,
-            mascot_gallery::published_mascot,
-            mascot_gallery::open_mascot_gallery,
-            mascot_gallery::linked_mascot,
             check_update,
             install_update,
             open_release_notes,
@@ -591,8 +564,14 @@ fn main() {
             weather::open_weather_location_settings,
             weather::open_weather_attribution,
             wallpaper_preview,
+            media_apps::media_sources,
             wallpapers::wallpaper_selection,
             wallpapers::apply_wallpaper,
+            wallpapers::library::wallpaper_library,
+            wallpapers::library::import_custom_wallpaper,
+            wallpapers::library::remove_custom_wallpaper,
+            wallpapers::library::set_catalog_wallpaper_hidden,
+            wallpapers::library::apply_custom_wallpaper,
             search::search_status,
             search::suspend_search_hotkey,
             search::rebuild_search_index,

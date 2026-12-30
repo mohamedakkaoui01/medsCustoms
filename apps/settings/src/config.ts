@@ -72,6 +72,7 @@ export type MascotCharacter =
   "custom" | "crab" | "cat" | "fox" | "capybara" | "mochi" | "girl" | "santa";
 export type DockPosition = "left" | "bottom" | "right";
 export type DockApps = "all" | "display";
+export type DockStyle = "clean" | "soft" | "solid" | "outline";
 export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
 /** View of the existing two settings; saved atomically as a mutually exclusive pair. */
@@ -116,7 +117,7 @@ export type SearchEngine =
   | "startpage"
   | "custom";
 export type SearchStyle = "spotlight" | "launchpad" | "both";
-export type SearchTheme = "dock" | "windows" | "light" | "dark";
+export type SearchTheme = "dock" | "windows" | "light" | "dark" | "frosted" | "clear" | "matte";
 export interface SearchKeyword {
   word: string;
   url: string;
@@ -238,6 +239,7 @@ export interface Config {
   /** Space between the dock and maximized windows; 0 lets them touch. */
   dockWindowGap?: number;
   dockDensity: DockDensity;
+  dockStyle?: DockStyle;
   /** Every app, folder and the Trash on the same rounded tile (#195). */
   iconTiles?: boolean;
   iconTileStyle?: IconTileStyle;
@@ -273,6 +275,7 @@ export interface Config {
   menuBarMusic: boolean;
   /** Recent default-output levels beside the track title; enabled by default, without PCM capture. */
   menuBarMusicVisualizer?: boolean;
+  menuBarMediaSources?: string[] | null;
   /** Always keep the music island visible backed by the PC's local music library. */
   menuBarLocalMusic?: boolean;
   /** Optional custom folder for local music; null uses the Windows Music folder. */
@@ -583,6 +586,24 @@ export const loadWallpaperSelection = () => {
 };
 export const applyWallpaper = async (id: number) => {
   await invoke<void>("apply_wallpaper", { id });
+  wallpaperRequest = undefined;
+  wallpaperSelectionRequest = undefined;
+};
+
+export interface WallpaperLibrary {
+  custom: { id: string; name: string; preview: string }[];
+  hidden: number[];
+}
+export const loadWallpaperLibrary = () =>
+  invoke<WallpaperLibrary>("wallpaper_library");
+export const importCustomWallpaper = () =>
+  invoke<WallpaperLibrary>("import_custom_wallpaper", { images: "PNG, JPEG, BMP" });
+export const removeCustomWallpaper = (id: string) =>
+  invoke<WallpaperLibrary>("remove_custom_wallpaper", { id });
+export const hideCatalogWallpaper = (id: number, hidden: boolean) =>
+  invoke<WallpaperLibrary>("set_catalog_wallpaper_hidden", { id, hidden });
+export const applyCustomWallpaper = async (id: string) => {
+  await invoke<void>("apply_custom_wallpaper", { id });
   wallpaperRequest = undefined;
   wallpaperSelectionRequest = undefined;
 };

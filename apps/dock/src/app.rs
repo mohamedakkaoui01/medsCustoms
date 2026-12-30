@@ -775,6 +775,7 @@ struct StageKey {
     look: crate::appearance::Look,
     /// The Santa hat and the snow (`Config::holiday_theme`).
     holiday_theme: bool,
+    dock_style: medscustoms_config::DockStyle,
     bin_full: bool,
     auto_hide: bool,
     smart_hide: bool,
@@ -1159,6 +1160,7 @@ mod stage_key_tests {
             scale: 1.0,
             look: crate::appearance::resolve(medscustoms_config::Appearance::Dark, false, false),
             holiday_theme: false,
+            dock_style: medscustoms_config::DockStyle::Clean,
             bin_full: false,
             auto_hide: false,
             smart_hide: false,

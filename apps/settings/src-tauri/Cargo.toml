@@ -34,6 +34,8 @@ webview2-com = "0.39"
 windows = { workspace = true, features = [
   "Devices_Geolocation",
   "Foundation",
+  "Media_Control",
+  "Win32_System_WinRT",
   "Win32_System_Com",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",

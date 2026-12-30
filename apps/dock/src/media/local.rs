@@ -731,6 +731,19 @@ impl LocalPlayer {
         Some(if current == 0 { len - 1 } else { current - 1 })
     }
 
+    pub fn change_app_volume(&self, change: super::AppVolumeChange) {
+        let Some(player) = &self.player else { return; };
+        match change {
+            super::AppVolumeChange::Percent(percent) => {
+                let _ = player.SetVolume(f64::from(percent.min(100)) / 100.0);
+                if percent > 0 { let _ = player.SetIsMuted(false); }
+            }
+            super::AppVolumeChange::ToggleMute => {
+                let _ = player.SetIsMuted(!player.IsMuted().unwrap_or(false));
+            }
+        }
+    }
+
     pub fn snapshot(&self, progress: bool) -> Track {
         let has_songs = !self.songs.is_empty();
         let multiple = self.songs.len() > 1;
@@ -774,6 +787,13 @@ impl LocalPlayer {
         Track {
             generation: self.generation,
             player: LOCAL_PLAYER_ID,
+            source_id: String::new(),
+            app_volume: self.player.as_ref().and_then(|player| {
+                let percent = (player.Volume().ok()?.clamp(0.0, 1.0) * 100.0).round() as u8;
+                let muted = player.IsMuted().ok()?;
+                Some(medscustoms_shell::status::Volume { percent, muted,
+                    level: if muted || percent == 0 { 0 } else { 1 + (percent - 1) / 34 } })
+            }),
             players: Vec::new(),
             title,
             artist,

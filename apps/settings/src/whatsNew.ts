@@ -17,11 +17,11 @@ export interface FeatureAnnouncement extends FeatureAnnouncementMeta {
 }
 
 const ADOPTION_CHECKS: Readonly<Record<string, (config: Config) => boolean>> = {
-  "custom-mascots-0.1.55": (config) => Boolean(config.mascotDesign),
+  "dock-styles-0.2.0": (config) => !!config.dockStyle && config.dockStyle !== "clean",
 };
 
 const BACKDROPS: Readonly<Record<string, string>> = {
-  "custom-mascots-0.1.55": spotlightVentura,
+  "dock-styles-0.2.0": spotlightVentura,
 };
 
 /**

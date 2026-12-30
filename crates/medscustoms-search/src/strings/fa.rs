@@ -83,7 +83,7 @@ pub const STRINGS: Strings = Strings {
     verb: "فعل",
     adjective: "صفت",
     adverb: "قید",
-    own_settings: "تنظیمات جستجوی medsCustoms",
+    own_settings: "تنظیمات جستجوی MedShell",
     own_settings_note: "ترجیحات این پنجرهٔ جستجو",
     pages: [
         "نمایشگر",

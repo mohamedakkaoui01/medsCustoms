@@ -83,7 +83,7 @@ pub const STRINGS: Strings = Strings {
     verb: "verbo",
     adjective: "adjetivo",
     adverb: "advérbio",
-    own_settings: "Ajustes de pesquisa do medsCustoms",
+    own_settings: "Ajustes de pesquisa do MedShell",
     own_settings_note: "Preferências desta janela de pesquisa",
     pages: [
         "Tela",

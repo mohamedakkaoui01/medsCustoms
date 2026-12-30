@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Appearance, ClockFormat, DEFAULT_ICON_TILE_SCALE, DOCK_EDGE_GAP_RANGE, DOCK_WINDOW_GAP_RANGE,
-    DockApps, DockAutoHideSpeed, DockDensity, DockGroup, DockPosition, DockWidget, ExplorerIcon,
+    DockApps, DockAutoHideSpeed, DockDensity, DockGroup, DockPosition, DockStyle, DockWidget, ExplorerIcon,
     FolderSort, FolderView, GenieSpeed, ICON_SIZE_RANGE, ICON_TILE_SCALE_RANGE, IconPlate,
     IconTileStyle, IslandPosition, IslandStyle, MAX_ICON_TILE_COLORS, MAX_MAGNIFIED_SIZE,
     MAX_QUOTE_CHARS, MAX_QUOTES, MascotCharacter, MascotDesign, MenuBarIcon, PinnedFolder,
@@ -105,6 +105,7 @@ pub struct Config {
     /// pixels. 0 lets windows touch the dock, as on macOS.
     pub dock_window_gap: u32,
     pub dock_density: DockDensity,
+    pub dock_style: DockStyle,
     pub dock_auto_hide_speed: DockAutoHideSpeed,
     pub show_start: bool,
     /// A tap of the Windows key opens Start on the display with the pointer,
@@ -153,6 +154,8 @@ pub struct Config {
     /// Show what is playing (title, controls) in the menu bar. With this and
     /// `ai_usage` off there is no island at all (issue #28).
     pub menu_bar_music: bool,
+    /// None permits every external media app; Some permits only listed source IDs.
+    pub menu_bar_media_sources: Option<Vec<String>>,
     /// Animated audio equalizer bars next to the track title in the menu bar island.
     /// On by default; can be disabled in settings.
     pub menu_bar_music_visualizer: bool,
@@ -499,6 +502,11 @@ impl Config {
     pub fn sanitized(mut self) -> Self {
         // Updates are installed manually, so games cannot be interrupted by unattended installs.
         self.auto_update = false;
+        // Retired decorative features must never reactivate from a legacy import.
+        self.dock_shimmer = false;
+        self.holiday_theme = false;
+        self.mascot = false;
+        self.mascot_break_reminder = false;
         let order = self.tray_order();
         self.menu_bar_tray_order = order.iter().map(u64::to_string).collect();
         self.icon_size = self.icon_size.clamp(ICON_SIZE_RANGE.0, ICON_SIZE_RANGE.1);
@@ -592,6 +600,12 @@ impl Config {
             .filter(|quote| !quote.is_empty())
             .take(MAX_QUOTES)
             .collect();
+        self.menu_bar_media_sources = self.menu_bar_media_sources.map(|sources| {
+            let mut seen = std::collections::HashSet::new();
+            sources.into_iter().map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty() && id.len() <= 512 && seen.insert(id.to_ascii_lowercase()))
+                .take(64).collect()
+        });
         self.menu_bar_music_folder = self
             .menu_bar_music_folder
             .map(|folder| folder.trim().to_owned())
@@ -730,6 +744,7 @@ impl Default for Config {
             dock_position: DockPosition::Bottom,
             dock_position_by_display: std::collections::BTreeMap::new(),
             dock_density: DockDensity::Normal,
+            dock_style: DockStyle::Clean,
             dock_auto_hide_speed: DockAutoHideSpeed::Fast,
             show_start: true,
             start_on_pointer_display: false,
@@ -751,6 +766,7 @@ impl Default for Config {
             ai_usage: true,
             menu_bar_music: true,
             menu_bar_music_visualizer: true,
+            menu_bar_media_sources: None,
             menu_bar_local_music: true,
             menu_bar_music_folder: None,
             menu_bar_island_style: IslandStyle::Notch,
@@ -815,11 +831,11 @@ impl Default for Config {
             show_recents: true,
             separate_pinned: true,
             bounce_on_open: true,
-            dock_shimmer: true,
+            dock_shimmer: false,
             holiday_theme: false,
             desktop_date: crate::DesktopDate::default(),
             desktop_date_place: crate::DesktopDatePlace::default(),
-            mascot: true,
+            mascot: false,
             mascot_character: MascotCharacter::Santa,
             mascot_design: None,
             mascot_always_visible: true,

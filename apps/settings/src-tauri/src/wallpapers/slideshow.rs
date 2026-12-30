@@ -46,14 +46,14 @@ fn owns(root: &Path, paths: &[PathBuf]) -> bool {
         return true;
     }
     !paths.is_empty()
-        && paths.len() <= catalog::all().map_or(0, <[_]>::len)
-        && paths.iter().all(|path| selected_path(root, path).is_some())
+        && paths.len() <= catalog::all().map_or(0, <[_]>::len) + library::MAX_CUSTOM
+        && paths.iter().all(|path| selected_path(root, path).is_some() || library::owns_custom(root, path))
 }
 
 fn items_paths(items: &IShellItemArray) -> Result<Vec<PathBuf>, String> {
     // Bound even a slideshow configured by another app; no scans or hashes here.
     let count = unsafe { items.GetCount() }.map_err(|error| error.to_string())?;
-    if count == 0 || count > catalog::all()?.len() as u32 {
+    if count == 0 || count > (catalog::all()?.len() + library::MAX_CUSTOM) as u32 {
         return Ok(Vec::new());
     }
     (0..count)
@@ -70,6 +70,10 @@ fn items_paths(items: &IShellItemArray) -> Result<Vec<PathBuf>, String> {
                 .map_err(|error| error.to_string())
         })
         .collect()
+}
+
+pub(super) fn is_ours(desktop: &IDesktopWallpaper) -> Result<bool, String> {
+    Ok(snapshot(desktop, &gallery_dir()?)?.enabled)
 }
 
 fn snapshot(desktop: &IDesktopWallpaper, root: &Path) -> Result<Slideshow, String> {
@@ -132,14 +136,28 @@ fn shell_items(paths: &[PathBuf]) -> Result<IShellItemArray, String> {
     unsafe { SHCreateShellItemArrayFromIDLists(&pointers) }.map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 fn prepare(
     root: &Path,
+    fetch: impl FnMut(&catalog::Wallpaper, &mut std::fs::File) -> Result<(), String>,
+    activate: impl FnOnce(&[PathBuf]) -> Result<(), String>,
+    progress: impl FnMut(Progress),
+) -> Result<(), String> {
+    prepare_selected(root, &[], Vec::new(), fetch, activate, progress)
+}
+
+fn prepare_selected(
+    root: &Path,
+    hidden: &[u8],
+    custom: Vec<PathBuf>,
     mut fetch: impl FnMut(&catalog::Wallpaper, &mut std::fs::File) -> Result<(), String>,
     activate: impl FnOnce(&[PathBuf]) -> Result<(), String>,
     mut progress: impl FnMut(Progress),
 ) -> Result<(), String> {
-    let assets = catalog::all()?;
-    let mut paths = Vec::with_capacity(assets.len());
+    let assets: Vec<_> = catalog::all()?.iter().filter(|asset| !hidden.contains(&asset.id)).collect();
+    let total = assets.len() + custom.len();
+    if total == 0 { return Err("Add at least one wallpaper before starting rotation.".into()); }
+    let mut paths = Vec::with_capacity(total);
     for asset in assets {
         paths.push(
             cache::materialize(asset, root, |asset, file| fetch(asset, file))
@@ -147,8 +165,12 @@ fn prepare(
         );
         progress(Progress {
             completed: paths.len(),
-            total: assets.len(),
+            total,
         });
+    }
+    for path in custom {
+        paths.push(path);
+        progress(Progress { completed: paths.len(), total });
     }
     // No desktop writes until every image is verified and available offline.
     activate(&paths).map_err(|error| format!("Activating Windows slideshow: {error}"))
@@ -222,7 +244,7 @@ fn freeze(
         if path.is_empty() {
             return Err("The current wallpaper is unavailable".into());
         }
-        monitors.push((id, PathBuf::from(path)));
+        monitors.push((id, super::library::preserve_current(Path::new(&path))?));
     }
     set(&monitors[0].1)?;
     // Preserve separate images on multiple monitors instead of flattening them.
@@ -252,8 +274,11 @@ pub async fn set_wallpaper_slideshow(
             let before = snapshot(desktop, &root)?;
             if enabled && !before.enabled {
 
-                prepare(
+                let (hidden, custom) = library::slideshow_items()?;
+                prepare_selected(
                     &root,
+                    &hidden,
+                    custom,
                     |asset, file| {
                         if cache::copy_cached(asset, &cache_dir()?, file)? {
                             return Ok(());

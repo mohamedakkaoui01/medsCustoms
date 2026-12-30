@@ -439,12 +439,15 @@ export function SearchSection({
                   { value: "windows", label: t.searchThemeWindows },
                   { value: "light", label: t.searchThemeLight },
                   { value: "dark", label: t.searchThemeDark },
+                  { value: "frosted", label: t.searchThemeFrosted },
+                  { value: "clear", label: t.searchThemeClear },
+                  { value: "matte", label: t.searchThemeSolid },
                 ]}
                 onChange={(theme) => onChange({ theme })}
               />
             </Row>
-            {toggle("glass", t.searchGlass, t.searchGlassHint)}
-            <SubRow label={t.searchOpacity} open={search.glass}>
+            {search.theme !== "matte" ? toggle("glass", t.searchGlass, t.searchGlassHint) : null}
+            <SubRow label={t.searchOpacity} open={search.glass && search.theme !== "matte"}>
               <Slider
                 label={t.searchOpacity}
                 value={search.opacity}

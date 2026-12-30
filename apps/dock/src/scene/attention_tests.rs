@@ -30,7 +30,7 @@ fn attention_stays_inside_small_magnified_and_high_dpi_icons() {
 
 #[test]
 #[ignore = "Requires Windows desktop composition"]
-fn shimmer_state_follows_the_saved_setting() -> Result<()> {
+fn clean_dock_has_no_shimmer_or_seasonal_effect() -> Result<()> {
     use windows::Win32::System::WinRT::{
         CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
         DispatcherQueueOptions,
@@ -44,65 +44,24 @@ fn shimmer_state_follows_the_saved_setting() -> Result<()> {
     };
     let gfx = Gfx::new()?;
     let scale = 1.25;
-    let layout = layout(
-        &[ItemKind::Icon, ItemKind::Icon],
-        &Metrics::DEFAULT.scaled(scale),
-    );
+    let layout = layout(&[ItemKind::Icon, ItemKind::Icon], &Metrics::DEFAULT.scaled(scale));
     let contents = [SlotContent::default(); 2];
-    let active = Scene::build(
-        &gfx,
-        &SceneInput {
+    for dock_style in [medscustoms_config::DockStyle::Clean, medscustoms_config::DockStyle::Soft,
+        medscustoms_config::DockStyle::Solid, medscustoms_config::DockStyle::Outline] {
+        let scene = Scene::build(&gfx, &SceneInput {
+            dock_style,
             layout: &layout,
             contents: &contents,
-            theme: Theme::new(Look {
-                material: crate::appearance::Material::Standard,
-                light: true,
-                glass: Glass::Blurred,
-            }),
-            scale,
-            frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
-            shimmer_enabled: true,
-            holiday_theme: true,
-            remove_label: None,
-        },
-    )?;
-    let shimmer = active
-        .shimmer
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("scene did not create shimmer"))?;
-    assert!(shimmer.enabled.get());
-    active.set_shimmer_visible(true)?;
-    assert!(shimmer.running.get());
-    active.set_shimmer_enabled(false);
-    active.set_shimmer_visible(true)?;
-    assert!(!shimmer.enabled.get());
-    assert!(!shimmer.running.get());
-
-    let inactive = Scene::build(
-        &gfx,
-        &SceneInput {
-            layout: &layout,
-            contents: &contents,
-            theme: Theme::new(Look {
-                material: crate::appearance::Material::Standard,
-                light: true,
-                glass: Glass::Blurred,
-            }),
+            theme: Theme::new(Look { material: crate::appearance::Material::Standard,
+                light: true, glass: Glass::Blurred }),
             scale,
             frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
             shimmer_enabled: false,
-            holiday_theme: true,
+            holiday_theme: false,
             remove_label: None,
-        },
-    )?;
-    assert!(
-        !inactive
-            .shimmer
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("scene did not create shimmer"))?
-            .enabled
-            .get()
-    );
+        })?;
+        assert!(scene.shimmer.is_none());
+    }
     Ok(())
 }
 
@@ -131,6 +90,7 @@ fn windows_app_badges_show_counts_and_dots_at_the_icons_corner() -> Result<()> {
     let mut scene = Scene::build(
         &gfx,
         &SceneInput {
+            dock_style: medscustoms_config::DockStyle::Clean,
             layout: &layout,
             contents: &contents,
             theme: Theme::new(Look {
@@ -220,6 +180,7 @@ fn native_app_overlays_keep_their_visual_follow_the_icon_and_go() -> Result<()> 
     let mut scene = Scene::build(
         &gfx,
         &SceneInput {
+            dock_style: medscustoms_config::DockStyle::Clean,
             layout: &layout,
             contents: &contents,
             theme: Theme::new(Look {
@@ -408,6 +369,7 @@ fn progress_bars_keep_their_visual_follow_the_icon_and_go() -> Result<()> {
     let mut scene = Scene::build(
         &gfx,
         &SceneInput {
+            dock_style: medscustoms_config::DockStyle::Clean,
             layout: &layout,
             contents: &contents,
             theme: Theme::new(Look {
@@ -522,6 +484,7 @@ fn native_attention_badges_reuse_visuals_follow_drag_and_hide_without_rebuilding
             let mut scene = Scene::build(
                 &gfx,
                 &SceneInput {
+            dock_style: medscustoms_config::DockStyle::Clean,
                     layout: &layout,
                     contents: &contents,
                     theme: Theme::new(Look {

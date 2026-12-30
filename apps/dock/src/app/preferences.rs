@@ -602,6 +602,7 @@ fn dock_geometry_only(previous: &Config, next: &Config) -> bool {
             magnified_size: next.magnified_size,
             magnification: next.magnification,
             dock_density: next.dock_density,
+            dock_style: next.dock_style,
             dock_edge_gap: next.dock_edge_gap,
             dock_window_gap: next.dock_window_gap,
             // The icons' tiles change the Dock's pictures alone (#195, #236).

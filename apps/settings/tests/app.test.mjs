@@ -318,6 +318,10 @@ function fixture(
             iconPicks.push({ ...args });
             if (galleryNative.iconProblem) throw galleryNative.iconProblem;
             return galleryNative.icon ?? null;
+          case "media_sources":
+            return galleryNative.mediaSources ?? [];
+          case "wallpaper_library":
+            return galleryNative.wallpaperLibrary ?? { custom: [], hidden: [] };
           case "wallpaper_selection":
             return typeof galleryNative.selection === "function"
               ? galleryNative.selection()
@@ -1787,195 +1791,15 @@ test("reset selects the new intelligent default without changing pinned apps", a
   }
 });
 
-test("Santa is the default mascot, all saved choices stay available, and the picker follows visibility", async () => {
-  const picker = (view) =>
-    [...elements(view.body())].find(
-      (node) =>
-        node.props.label === texts.en.mascotCharacter && "value" in node.props,
-    );
-  const off = fixture("dock", { mascot: false, mascotCharacter: undefined });
-  const unmountOff = await off.mount();
-  try {
-    // Folded away (inert) while the mascot is off.
-    const folded = [...elements(off.body())].find(
-      (node) =>
-        node.props.label === texts.en.mascotCharacter && "open" in node.props,
-    );
-    assert.equal(folded.props.open, false);
-  } finally {
-    unmountOff();
-  }
-  const view = fixture("dock", { mascot: true, mascotCharacter: undefined });
+test("legacy dock effects are not exposed in MedShell Settings", async () => {
+  const view = fixture("dock", { mascot: true, holidayTheme: true, dockShimmer: true });
   const unmount = await view.mount();
   try {
-    assert.equal(picker(view).props.columns, 4);
-    assert.equal(picker(view).props.value, "santa");
-    assert.deepEqual(
-      picker(view).props.options.map((option) => option.value),
-      ["santa", "crab", "cat", "fox", "capybara", "mochi", "girl", "custom"],
-    );
-    // The break reminder is off unless chosen.
-    const reminder = [...elements(view.body())].find(
-      (node) =>
-        node.props.label === texts.en.mascotBreak && "checked" in node.props,
-    );
-    assert.equal(reminder.props.checked, false);
-    const companion = [...elements(view.body())].find(
-      (node) =>
-        node.props.label === texts.en.mascotAlwaysVisible &&
-        "checked" in node.props,
-    );
-    // On by default, as in the dock.
-    assert.equal(companion.props.checked, true);
-    view.change(texts.en.mascotCharacter, "cat");
-    view.change(texts.en.mascotAlwaysVisible, false);
-    view.change(texts.en.mascotBreak, true);
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls, [
-      {
-        mascotCharacter: "cat",
-        mascotAlwaysVisible: false,
-        mascotBreakReminder: true,
-      },
-    ]);
-  } finally {
-    unmount();
-  }
-});
-
-test("the user's own mascot is made before it is chosen, and stays saved when another one is", async () => {
-  const view = fixture("dock", { mascot: true, mascotCharacter: "cat" });
-  const unmount = await view.mount();
-  const picker = () =>
-    [...elements(view.body())].find(
-      (node) =>
-        node.props.label === texts.en.mascotCharacter &&
-        "onReselect" in node.props,
-    );
-  const maker = () =>
-    [...elements(view.body())].find((node) => "onUse" in node.props);
-  try {
-    assert.equal(maker(), undefined);
-    picker().props.onChange("custom");
-    assert.ok(maker(), "choosing it opens where it is made");
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls, [], "there is nothing to use yet");
-    const design = { name: "Pingu" };
-    maker().props.onUse({ design, art: {} });
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls, [
-      { mascotDesign: design, mascotCharacter: "custom" },
-    ]);
-    assert.deepEqual(view.mascotPreviews, [true]);
-    assert.equal(picker().props.options.at(-1).label, "Pingu");
-    picker().props.onChange("fox");
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls.at(-1), { mascotCharacter: "fox" });
-    assert.equal(maker(), undefined);
-  } finally {
-    unmount();
-  }
-});
-
-test("a mascot chosen on the site is shown before it is used, also with the mascot off", async () => {
-  const link = "medscustoms://mascot/0b9c1f7e-5a43-4d1c-9f0e-2a6b7c8d9e0f";
-  const view = fixture(
-    "system",
-    { mascot: false, mascotCharacter: "cat" },
-    undefined,
-    { mascotLink: link },
-  );
-  const unmount = await view.mount();
-  const maker = () =>
-    [...elements(view.body())].find((node) => "onUse" in node.props);
-  try {
-    await settle();
-    assert.equal(maker()?.props.link, link);
-    view.fire(32);
-    await settle();
-    assert.deepEqual(
-      view.calls,
-      [],
-      "following a link changes nothing by itself",
-    );
-    maker().props.onUse({ design: { name: "Linked" }, art: {} });
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls, [
-      {
-        mascot: true,
-        mascotDesign: { name: "Linked" },
-        mascotCharacter: "custom",
-      },
-    ]);
-  } finally {
-    unmount();
-  }
-});
-
-test("mascot selections and reselects request one preview of the latest choice only", async () => {
-  const view = fixture("dock", { mascot: true, mascotCharacter: "crab" });
-  const unmount = await view.mount();
-  try {
-    assert.deepEqual(
-      view.mascotPreviews,
-      [],
-      "opening Settings must not play a preview",
-    );
-    view.change(texts.en.mascotCharacter, "cat");
-    view.change(texts.en.mascotCharacter, "santa");
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls, [{ mascotCharacter: "santa" }]);
-    assert.deepEqual(view.mascotPreviews, [true]);
-    const picker = [...elements(view.body())].find(
-      (node) =>
-        node.props.label === texts.en.mascotCharacter &&
-        "onReselect" in node.props,
-    );
-    picker.props.onReselect("santa");
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.mascotPreviews, [true, true]);
-    view.change(texts.en.mascotBreak, true);
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.mascotPreviews, [true, true, false]);
-  } finally {
-    unmount();
-  }
-});
-
-test("a failed mascot save retries its preview with the newer selected character", async () => {
-  let fail = true;
-  const view = fixture(
-    "dock",
-    { mascot: true, mascotCharacter: "crab" },
-    async () => {
-      if (fail) throw new Error("fixture write failure");
-    },
-  );
-  const unmount = await view.mount();
-  try {
-    view.change(texts.en.mascotCharacter, "cat");
-    view.fire(32);
-    await settle();
-    fail = false;
-    view.change(texts.en.mascotCharacter, "girl");
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls, [
-      { mascotCharacter: "cat" },
-      { mascotCharacter: "girl" },
-    ]);
-    assert.deepEqual(view.mascotPreviews, [true, true]);
-  } finally {
-    unmount();
-  }
+    const controls = [...elements(view.body())];
+    for (const name of [texts.en.mascotCharacter, texts.en.holidayTheme, texts.en.dockShimmer]) {
+      assert.ok(!controls.some(node => node.props.label === name && ("checked" in node.props || "value" in node.props)));
+    }
+  } finally { unmount(); }
 });
 
 test("menu bar visibility is one choice of three, like the dock's", async () => {
@@ -2286,40 +2110,15 @@ test("window previews default to multiple windows and preserve a saved choice", 
   }
 });
 
-test("dock shimmer can be disabled without changing other dock choices", async () => {
-  const view = fixture("dock", { dockShimmer: true });
+test("dock styles save independently of unrelated preferences", async () => {
+  const view = fixture("dock", { dockStyle: "clean" });
   const unmount = await view.mount();
   try {
-    const shimmer = [...elements(view.body())].find(
-      (node) =>
-        node.props.label === texts.en.dockShimmer && "checked" in node.props,
-    );
-    assert.equal(shimmer.props.checked, true);
-    view.change(texts.en.dockShimmer, false);
+    view.change(texts.en.dockStyle, "soft");
     view.fire(32);
     await settle();
-    assert.deepEqual(view.calls, [{ dockShimmer: false }]);
-  } finally {
-    unmount();
-  }
-});
-
-test("the holiday theme is off until turned on, without changing other dock choices", async () => {
-  const view = fixture("dock");
-  const unmount = await view.mount();
-  try {
-    const theme = [...elements(view.body())].find(
-      (node) =>
-        node.props.label === texts.en.holidayTheme && "checked" in node.props,
-    );
-    assert.equal(theme.props.checked, false);
-    view.change(texts.en.holidayTheme, true);
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls, [{ holidayTheme: true }]);
-  } finally {
-    unmount();
-  }
+    assert.deepEqual(view.calls, [{ dockStyle: "soft" }]);
+  } finally { unmount(); }
 });
 
 test("the date on the desktop is off by default, and its choices are saved apart from its place", async () => {
@@ -3987,97 +3786,10 @@ test("every Dock card is drawn beside its switch, even while all are off", () =>
   );
 });
 
-test("mascot maker supports local import and export without public publishing", async () => {
-  const t = texts.en;
-  const first = { name: "First" };
-  let publishes = 0;
-  const view = fixture("mascotMaker", { mascotDesign: first }, undefined, {
-    publish: () => { publishes++; },
-  });
-  const cleanup = await view.mount();
-  try {
-    const button = (label) =>
-      [...elements(view.render())].find(
-        (node) =>
-          node.type === "button" && renderToStaticMarkup(node).includes(label),
-      );
-    assert.equal(button(t.mascotPublish.replace("{name}", first.name)), undefined);
-    assert.equal(button(t.mascotPublishedRemove), undefined);
-    assert.ok(button(t.mascotMakeShare), "saved mascot can be exported locally");
-
-    const paste = [...elements(view.render())].find(
-      (node) => node.type === "textarea" && node.props["aria-label"] === t.mascotMakePaste,
-    );
-    assert.ok(paste);
-    assert.equal(button(t.mascotMakeShow).props.disabled, true);
-    paste.props.onChange({ target: { value: JSON.stringify({ name: "Second" }) } });
-    assert.equal(button(t.mascotMakeShow).props.disabled, false);
-    button(t.mascotMakeShow).props.onClick();
-    await settle();
-    assert.ok(renderToStaticMarkup(view.render()).includes("Second"));
-    button(t.mascotMakeUse).props.onClick();
-    assert.ok(renderToStaticMarkup(view.render()).includes(t.mascotInUse.replace("{name}", "Second")));
-    assert.equal(publishes, 0);
-  } finally {
-    cleanup();
-  }
-});
-
-test("mascot maker requires a description to copy the prompt and uses text shimmer while working", async () => {
-  const t = texts.en;
-  let resolveMascot;
-  const view = fixture("mascotMaker", { mascotDesign: null }, undefined, {
-    makers: ["claude"],
-    createMascot: () =>
-      new Promise((resolve) => {
-        resolveMascot = resolve;
-      }),
-  });
-  await view.mount();
-  const findButton = (label) =>
-    [...elements(view.render())].find(
-      (node) =>
-        node.type === "button" && renderToStaticMarkup(node).includes(label),
-    );
-  const findInput = () =>
-    [...elements(view.render())].find((node) => node.type === "input");
-
-  assert.equal(
-    findButton(t.mascotMakeCopy).props.disabled,
-    true,
-    "copy prompt stays disabled while description is empty",
-  );
-  findInput().props.onChange({ target: { value: "   " } });
-  assert.equal(
-    findButton(t.mascotMakeCopy).props.disabled,
-    true,
-    "whitespace-only description still keeps copy prompt disabled",
-  );
-  findInput().props.onChange({ target: { value: "A red panda" } });
-  assert.equal(
-    findButton(t.mascotMakeCopy).props.disabled,
-    false,
-    "copy prompt enables once a real description is entered",
-  );
-
-  const form = [...elements(view.render())].find(
-    (node) => node.type === "form",
-  );
-  form.props.onSubmit({ preventDefault() {} });
-  const status = [...elements(view.render())].find(
-    (node) => node.type === "p" && node.props.role === "status",
-  );
-  assert.equal(status.props["data-busy"], true);
-  assert.equal(status.props.className, "shimmer-text");
-
-  resolveMascot({ design: { name: "Red Panda" }, art: null });
-  await settle();
-});
-
 test("sidebar feature spotlight guides users to new features, supports minimalist multi-release rotation, and scrolls directly to the target", async () => {
   const t = texts.en;
   // Use the fixture loader so asset imports resolve the same way as in App.
-  const view = fixture("system", { mascot: false, mascotDesign: null });
+  const view = fixture("system", { dockStyle: "clean" });
   const { pendingAnnouncements, FEATURE_ANNOUNCEMENTS } = view.module("whatsNew.ts");
 
   // Multi-release filtering & ordering.
@@ -4091,15 +3803,15 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
     },
   ];
   assert.deepEqual(
-    pendingAnnouncements({ ...base, mascotDesign: null }, [], catalog).map(
+    pendingAnnouncements({ ...base, dockStyle: "clean" }, [], catalog).map(
       (item) => item.id,
     ),
-    ["custom-mascots-0.1.55", "future-feature-0.2.0"],
+    ["dock-styles-0.2.0", "future-feature-0.2.0"],
   );
   // Adopting custom mascots skips its announcement without hiding other releases.
   assert.deepEqual(
     pendingAnnouncements(
-      { ...base, mascotDesign: { name: "Buddy" } },
+      { ...base, dockStyle: "soft" },
       [],
       catalog,
     ).map((item) => item.id),
@@ -4108,8 +3820,8 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
   // Dismissing skips only dismissed entries.
   assert.deepEqual(
     pendingAnnouncements(
-      { ...base, mascotDesign: null },
-      ["custom-mascots-0.1.55"],
+      { ...base, dockStyle: "clean" },
+      ["dock-styles-0.2.0"],
       catalog,
     ).map((item) => item.id),
     ["future-feature-0.2.0"],
@@ -4151,7 +3863,7 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
       node.type === "button" && node.props.className === "spotlight-dismiss",
   );
   dismissBtn.props.onClick();
-  assert.equal(dismissedId, "custom-mascots-0.1.55");
+  assert.equal(dismissedId, "dock-styles-0.2.0");
 
   // Live App sidebar renders the spotlight above the version label, opens Dock -> MascotMaker, and scrolls to it.
   const prevDocument = globalThis.document;
@@ -4163,7 +3875,7 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
   };
   globalThis.document = {
     querySelector(selector) {
-      if (selector === '[data-spotlight-target="mascot-maker"]') {
+      if (selector === '[data-spotlight-target="dock-style"]') {
         return {
           closest(parentSelector) {
             return parentSelector === ".subrow" ? fakeAnchor : null;
@@ -4187,19 +3899,19 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
       return comp ? comp.type(comp.props) : null;
     };
     const rendered = spotlightNode();
-    assert.ok(rendered, "custom mascot spotlight appears in the sidebar");
+    assert.ok(rendered, "dock style spotlight appears in the sidebar");
     assert.equal(
       rendered.props["data-spotlight-id"],
-      "custom-mascots-0.1.55",
+      "dock-styles-0.2.0",
     );
     const sidebar = [...elements(view.render())].find(
       (node) => node.type === "aside",
     );
     const sidebarHtml = renderToStaticMarkup(sidebar);
     assert.ok(
-      sidebarHtml.includes('data-spotlight-id="custom-mascots-0.1.55"') &&
+      sidebarHtml.includes('data-spotlight-id="dock-styles-0.2.0"') &&
         sidebarHtml.includes('class="sidebar-version"') &&
-        sidebarHtml.indexOf('data-spotlight-id="custom-mascots-0.1.55"') <
+        sidebarHtml.indexOf('data-spotlight-id="dock-styles-0.2.0"') <
           sidebarHtml.indexOf('class="sidebar-version"'),
       "spotlight card sits above the version label",
     );
@@ -4218,14 +3930,14 @@ test("sidebar feature spotlight guides users to new features, supports minimalis
         "selecting marks the spotlight seen",
       );
       assert.ok(
-        renderToStaticMarkup(view.body()).includes(t.mascotMake),
-        "clicking the spotlight opens Dock with Create your mascot expanded",
+        renderToStaticMarkup(view.body()).includes(t.dockStyle),
+        "clicking the spotlight opens Dock with Dock style",
       );
       assert.ok(
         scrollCalls.length >= 1 &&
           scrollCalls[0].behavior === "smooth" &&
           scrollCalls[0].block === "center",
-        "clicking the spotlight smoothly scrolls directly to the mascot maker section",
+        "clicking the spotlight smoothly scrolls directly to the dock style section",
       );
       await view.advance(260);
       assert.ok(

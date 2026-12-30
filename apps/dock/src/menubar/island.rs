@@ -788,7 +788,7 @@ pub(super) fn draw_music_visualizer(
     let px = |v| geometry.px(v);
     let bar_w = px(2.0).max(2.0);
     let bar_gap = px(2.0).max(2.0);
-    let max_h = px(12.0).max(8.0);
+    let max_h = px(15.0).max(9.0);
     let top = ((height - max_h) * 0.5).round();
     let color = if geometry.light {
         rgba(24, 34, 48, if playing { 215 } else { 115 })
@@ -798,15 +798,16 @@ pub(super) fn draw_music_visualizer(
     let brush = c.CreateColorBrushWithColor(color)?;
     let mut bars = Vec::with_capacity(4);
     for i in 0..4 {
+        let bar_h = max_h * [0.78, 1.0, 0.90, 0.72][i];
         let rect = c.CreateRoundedRectangleGeometry()?;
-        rect.SetSize(Vector2::new(bar_w, max_h))?;
+        rect.SetSize(Vector2::new(bar_w, bar_h))?;
         rect.SetCornerRadius(Vector2::new(bar_w * 0.5, bar_w * 0.5))?;
         let shape = c.CreateSpriteShapeWithGeometry(&rect)?;
         shape.SetFillBrush(&brush)?;
         let visual = c.CreateShapeVisual()?;
-        visual.SetSize(Vector2::new(bar_w, max_h))?;
-        visual.SetOffset(Vector3::new(left + i as f32 * (bar_w + bar_gap), top, 0.0))?;
-        visual.SetCenterPoint(Vector3::new(bar_w * 0.5, max_h * 0.5, 0.0))?;
+        visual.SetSize(Vector2::new(bar_w, bar_h))?;
+        visual.SetOffset(Vector3::new(left + i as f32 * (bar_w + bar_gap), top + (max_h - bar_h) * 0.5, 0.0))?;
+        visual.SetCenterPoint(Vector3::new(bar_w * 0.5, bar_h * 0.5, 0.0))?;
         visual.Shapes()?.Append(&shape)?;
         visual.SetScale(Vector3::new(1.0, 0.2, 1.0))?;
         layers.InsertAtTop(&visual)?;

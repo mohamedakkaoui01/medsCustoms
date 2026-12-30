@@ -2,7 +2,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
   <assemblyIdentity
     type="win32"
-    name="medsCustoms.Desktop"
+    name="MedShell.Desktop"
     version="1.0.0.0"
     processorArchitecture="*"
   />
@@ -42,16 +42,16 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/brand/medscustoms.ico");
+    println!("cargo:rerun-if-changed=../../assets/brand/medshell.ico");
     println!("cargo:rerun-if-changed=build.rs");
     let mut resources = winresource::WindowsResource::new();
-    resources.set_icon("../../assets/brand/medscustoms.ico");
+    resources.set_icon("../../assets/brand/medshell.ico");
     // Code signing checks that every signed file names the same product.
-    resources.set("ProductName", "medsCustoms");
-    resources.set("FileDescription", "medsCustoms dock");
+    resources.set("ProductName", "MedShell");
+    resources.set("FileDescription", "MedShell Dock");
     // Complete publisher details: unsigned programs with blank ones are what
     // antivirus heuristics distrust most (issue #82).
-    resources.set("CompanyName", "medsCustoms");
+    resources.set("CompanyName", "MedShell");
     resources.set("LegalCopyright", "Copyright (c) 2026 Muelle contributors");
     resources.set("OriginalFilename", "medscustoms.exe");
     resources.set("InternalName", "medscustoms");

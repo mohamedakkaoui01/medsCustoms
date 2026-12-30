@@ -195,6 +195,9 @@ impl MenuBar {
         let IslandAction::Volume(span) = hit.action else {
             return Ok(());
         };
+        self.player_volume_drag = if span.horizontal {
+            self.look.as_ref().and_then(|look| look.track.as_ref()).map(|track| track.player)
+        } else { None };
         self.volume_drag = Some(span);
         // SAFETY: Capture only for a live slider drag, never to activate the bar.
         unsafe {
@@ -248,9 +251,24 @@ impl MenuBar {
             && x >= self.panel_span.left
             && x < self.panel_span.right;
         let on_player = self.island_hits.iter().any(|hit| {
-            matches!(hit.action, IslandAction::Volume(_) | IslandAction::Mute) && hit.at(x, y)
+            (matches!(hit.action, IslandAction::Volume(span) if span.horizontal)
+                || matches!(hit.action, IslandAction::PlayerMute(_))) && hit.at(x, y)
         });
-        if !(on_icon || on_panel || on_player) {
+        if on_player {
+            let Some(track) = self.look.as_ref().and_then(|look| look.track.as_ref()) else { return Ok(true); };
+            let Some(volume) = track.app_volume else { return Ok(true); };
+            let delta = if from_touchpad(&mut self.touchpad_at, Instant::now(), delta) { delta.saturating_neg() } else { delta };
+            let change = wheel_percent(&mut self.wheel_remainder, delta);
+            if change != 0 {
+                let level = (i32::from(volume.percent) + change).clamp(0, 100) as u8;
+                if let Some(media) = &self.media {
+                    media.change_app_volume(track.player, crate::media::AppVolumeChange::Percent(level));
+                }
+                if let Some(controls) = &mut self.volume_controls { controls.paint(gfx, level)?; }
+            }
+            return Ok(true);
+        }
+        if !(on_icon || on_panel) {
             return Ok(false);
         }
         let Some(volume) = self.status.volume else {
@@ -544,6 +562,12 @@ impl MenuBar {
             // the existing graphics heartbeat owns recovery.
             let _ = controls.move_to(percent);
         }
+        if span.horizontal {
+            if let Some(player) = self.player_volume_drag && let Some(media) = &self.media {
+                media.change_app_volume(player, crate::media::AppVolumeChange::Percent(percent));
+            }
+            return; // NEVER send a media slider write to endpoint volume.
+        }
         if self.pending_volume == Some(percent)
             || (self.pending_volume.is_none()
                 && self
@@ -594,6 +618,7 @@ impl MenuBar {
             medscustoms_shell::log::line(&format!("ajustar volumen: {error:#}"));
         }
         self.volume_target = None;
+        self.player_volume_drag = None;
         Ok(true)
     }
 
@@ -826,6 +851,7 @@ pub(super) fn volume_span_under(center: f32, width: f32, scale: f32) -> Span {
 
 /// Prefer the player's right edge, then its left. On narrow displays reserve
 /// space for the capsule instead of covering the progress or playback buttons.
+#[cfg(test)]
 pub(super) fn volume_popover_layout(panel: Span, width: f32, scale: f32) -> (Span, Span) {
     let px = |value: f32| (value * scale).round();
     let margin = px(12.0).min(width / 10.0);

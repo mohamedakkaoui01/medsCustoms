@@ -237,6 +237,7 @@ impl MenuBar {
             cover: None,
             popup_cover: None,
             volume_drag: None,
+            player_volume_drag: None,
             seek_gesture: None,
             suppress_seek_release: false,
             pending_volume: None,

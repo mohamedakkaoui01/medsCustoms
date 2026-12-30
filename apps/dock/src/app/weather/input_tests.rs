@@ -32,6 +32,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
     let scene = Scene::build(
         &app.gfx,
         &SceneInput {
+            dock_style: medscustoms_config::DockStyle::Clean,
             layout: &layout,
             contents: &[SlotContent::default(); 2],
             theme: Theme::new(look),
@@ -75,6 +76,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
     let icon_point = point(first_icon.x + first_icon.width / 2.0, layout.height / 2.0);
     app.stage = Some(Stage {
         key: StageKey {
+            dock_style: medscustoms_config::DockStyle::Clean,
             edge_gap: 8,
             window_gap: 8,
             screen,

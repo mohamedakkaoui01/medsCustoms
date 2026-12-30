@@ -1,3 +1,5 @@
+import { MediaSources } from "./MediaSources";
+import brandIcon from "./assets/medshell.png";
 import releaseConfig from "../src-tauri/tauri.conf.json";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
@@ -8,6 +10,7 @@ import {
   type Config,
   type DockPosition,
   type DockDensity,
+  type DockStyle,
   type DockApps,
   type DockAutoHideSpeed,
   type DockHidingMode,
@@ -15,7 +18,6 @@ import {
   type ExplorerIcon,
   type StartIcon,
   type GenieSpeed,
-  type MascotCharacter,
   type IslandStyle,
   type IslandPosition,
   type PlayerStyle,
@@ -34,10 +36,7 @@ import {
   USAGE_INNER_SPACING,
   MAX_MAGNIFIED_SIZE,
   type IconProblem,
-  type MascotArt,
   type MenuBarIcon,
-  linkedMascot,
-  readMascot,
   menuIconPreview,
   pickMenuIcon,
   checkUpdate,
@@ -84,7 +83,6 @@ import {
   HidingPreview,
   HoverPreview,
   IslandPreview,
-  MascotPreview,
   MenuIconPreview,
   MonitorTilePreview,
   MusicTilePreview,
@@ -106,7 +104,6 @@ import { type SectionId, SectionIcon } from "./icons";
 import { SearchSection } from "./SearchSection";
 import { UpdateBanner } from "./UpdateBanner";
 import { WallpaperGallery } from "./WallpaperGallery";
-import { MascotMaker } from "./MascotMaker";
 import { DockQuoteRows, QuotesCard } from "./QuotesCard";
 import { WeatherSettings } from "./WeatherSettings";
 import {
@@ -193,26 +190,6 @@ export function App() {
   /** "Later" hides the banner until Settings is opened again. */
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const pending = useRef<Partial<Config> | null>(null);
-  const pendingMascotPreview = useRef(false);
-  const [makingMascot, setMakingMascot] = useState(false);
-  const [mascotLink, setMascotLink] = useState<string | null>(null);
-  const [ownMascot, setOwnMascot] = useState<MascotArt | null>(null);
-  const mascotDesign = config?.mascotDesign ?? null;
-  useEffect(() => {
-    if (!mascotDesign) return setOwnMascot(null);
-    let current = true;
-    readMascot(JSON.stringify(mascotDesign)).then(
-      ({ art }) => {
-        if (current) setOwnMascot(art);
-      },
-      () => {
-        if (current) setOwnMascot(null);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [mascotDesign]);
   const writes = useRef(Promise.resolve(true));
   const autostartWrites = useRef(Promise.resolve());
   const autostartConfirmed = useRef(false);
@@ -230,18 +207,12 @@ export function App() {
         const latest = pending.current;
         if (!latest) return true;
         pending.current = null;
-        const previewMascot = pendingMascotPreview.current;
-        pendingMascotPreview.current = false;
         try {
-          await saveConfig(latest, previewMascot);
+          await saveConfig(latest);
           setFailed(null);
           return true;
         } catch (error) {
-          const newerMascotChoice =
-            pending.current && "mascotCharacter" in pending.current;
           pending.current = Object.assign({}, latest, pending.current);
-          if (!newerMascotChoice)
-            pendingMascotPreview.current ||= previewMascot;
           setFailed(String(error));
           return false;
         }
@@ -363,23 +334,6 @@ export function App() {
         if (alive) readTarget();
         return () => {};
       });
-    // "Use in medsCustoms" on the site: it is shown first, and used if they want.
-    const readMascotLink = () => {
-      void linkedMascot()
-        .then((link) => {
-          if (!alive || !link) return;
-          setSection("dock");
-          setMakingMascot(true);
-          setMascotLink(link);
-        })
-        .catch(logError("mascot link"));
-    };
-    const mascotLinks = listen("show-mascot", readMascotLink)
-      .then((unlisten) => {
-        if (alive) readMascotLink();
-        return unlisten;
-      })
-      .catch(() => () => {});
     let closing = false;
     const close = getCurrentWindow().onCloseRequested(async (event) => {
       if (!alive || closing) {
@@ -413,7 +367,6 @@ export function App() {
       progress.then((unlisten) => unlisten()).catch(() => {});
       shown.then((unlisten) => unlisten()).catch(() => {});
       navigation.then((unlisten) => unlisten()).catch(() => {});
-      mascotLinks.then((unlisten) => unlisten()).catch(() => {});
       close.then((unlisten) => unlisten()).catch(() => {});
     };
   }, [flushSettings]);
@@ -439,7 +392,7 @@ export function App() {
   // Shows the change at once and saves the latest value shortly after, so a
   // slider drag does not write the file on every pixel.
   const update = useCallback(
-    (patch: Partial<Config>, previewMascot = false) => {
+    (patch: Partial<Config>) => {
       setConfig((current) => {
         if (!current) return current;
         const next = { ...current, ...patch };
@@ -448,8 +401,6 @@ export function App() {
         return next;
       });
       pending.current = { ...pending.current, ...patch };
-      if ("mascotCharacter" in patch)
-        pendingMascotPreview.current = previewMascot;
       if (timer.current === undefined) {
         timer.current = window.setTimeout(
           () => void flushSettings(),
@@ -460,8 +411,6 @@ export function App() {
     [flushSettings],
   );
 
-  const showMascotMaker =
-    makingMascot && (Boolean(config?.mascot) || mascotLink !== null);
   const activeAnnouncements = config
     ? pendingAnnouncements(config, dismissedAnnouncements)
     : [];
@@ -494,7 +443,7 @@ export function App() {
       setSpotlightTarget(null);
     }, 260);
     return () => window.clearTimeout(settleTimer);
-  }, [spotlightTarget, section, showMascotMaker]);
+  }, [spotlightTarget, section]);
 
   const dismissAnnouncement = (id: string) => {
     setDismissedAnnouncements((current) => {
@@ -508,22 +457,9 @@ export function App() {
   const openAnnouncement = (item: FeatureAnnouncement) => {
     dismissAnnouncement(item.id);
     setSection(item.section);
-    if (item.target === "mascot-maker") {
-      setMakingMascot(true);
-      if (config && !config.mascot) {
-        update({ mascot: true }, true);
-      }
-    }
     if (item.target) {
       setSpotlightTarget(item.target);
     }
-  };
-
-  /** The user's own mascot opens where it is made, also before there is one. */
-  const chooseMascot = (mascotCharacter: MascotCharacter) => {
-    setMakingMascot(mascotCharacter === "custom");
-    if (mascotCharacter !== "custom" || mascotDesign)
-      update({ mascotCharacter }, true);
   };
 
   const changeAutostart = useCallback((enabled: boolean) => {
@@ -841,6 +777,13 @@ export function App() {
         </button>
       </div>
       <aside className="sidebar" data-tauri-drag-region>
+        <div className="brand-lockup" data-tauri-drag-region>
+          <img src={brandIcon} width={42} height={42} alt="" />
+          <div className="brand-name">
+            <strong>MedShell</strong>
+            <span>{t.settingsWindow}</span>
+          </div>
+        </div>
         <nav>
           {SECTIONS.map((id) => (
             <NavItem
@@ -865,7 +808,7 @@ export function App() {
             onPauseChange={setSpotlightPaused}
           />
           <div className="sidebar-version">
-            <span>medsCustoms</span>
+            <span>MedShell</span>
             <span>{version ? `v${version}` : ""}</span>
           </div>
         </footer>
@@ -873,7 +816,7 @@ export function App() {
 
       <main className="content">
         <header className="content-title" data-tauri-drag-region>
-          {sectionTitle(t, section)}
+          <h1>{sectionTitle(t, section)}</h1>
         </header>
         {showBanner && waiting ? (
           <UpdateBanner
@@ -1391,200 +1334,30 @@ export function App() {
                     onChange={(bounceOnOpen) => update({ bounceOnOpen })}
                   />
                 </Row>
-                <Row
-                  icon={<SettingIcon name="shimmer" />}
-                  label={t.dockShimmer}
-                  hint={t.dockShimmerHint}
-                >
-                  <Toggle
-                    label={t.dockShimmer}
-                    checked={config.dockShimmer ?? true}
-                    onChange={(dockShimmer) => update({ dockShimmer })}
+                <div className="dock-style-section" data-spotlight-target="dock-style">
+                  <VisualChoices<DockStyle>
+                    label={t.dockStyle}
+                    columns={2}
+                    value={config.dockStyle ?? "clean"}
+                    options={([
+                      ["clean", t.dockStyleClean],
+                      ["soft", t.dockStyleSoft],
+                      ["solid", t.dockStyleSolid],
+                      ["outline", t.dockStyleOutline],
+                    ] as const).map(([value, label]) => ({
+                      value,
+                      label,
+                      preview: (
+                        <div className="dock-style-preview" style={wallpaper ? { backgroundImage: `url("${wallpaper}")` } : undefined}>
+                          <div className="dock-style-plate" data-style={value} aria-hidden="true">
+                            <i /><i /><i /><i />
+                          </div>
+                        </div>
+                      ),
+                    }))}
+                    onChange={(dockStyle) => update({ dockStyle })}
                   />
-                </Row>
-                <Row
-                  icon={<SettingIcon name="santaHat" />}
-                  label={t.holidayTheme}
-                  hint={t.holidayThemeHint}
-                >
-                  <Toggle
-                    label={t.holidayTheme}
-                    checked={config.holidayTheme ?? false}
-                    onChange={(holidayTheme) => update({ holidayTheme })}
-                  />
-                </Row>
-                <Row
-                  icon={<SettingIcon name="mascot" />}
-                  label={t.mascot}
-                  hint={t.mascotHint}
-                >
-                  <Toggle
-                    label={t.mascot}
-                    checked={config.mascot}
-                    onChange={(mascot) => update({ mascot })}
-                  />
-                </Row>
-                <SubRow label={t.mascotCharacter} stacked open={config.mascot}>
-                  <VisualChoices<MascotCharacter>
-                    label={t.mascotCharacter}
-                    hideLabel
-                    columns={4}
-                    value={config.mascotCharacter ?? "santa"}
-                    options={[
-                      {
-                        value: "santa",
-                        label: t.mascotSanta,
-                        preview: (
-                          <MascotPreview
-                            character="santa"
-                            enabled={animations && config.mascot}
-                          />
-                        ),
-                      },
-                      {
-                        value: "crab",
-                        label: t.mascotCrab,
-                        preview: (
-                          <MascotPreview
-                            character="crab"
-                            enabled={animations && config.mascot}
-                          />
-                        ),
-                      },
-                      {
-                        value: "cat",
-                        label: t.mascotCat,
-                        preview: (
-                          <MascotPreview
-                            character="cat"
-                            enabled={animations && config.mascot}
-                          />
-                        ),
-                      },
-                      {
-                        value: "fox",
-                        label: t.mascotFox,
-                        preview: (
-                          <MascotPreview
-                            character="fox"
-                            enabled={animations && config.mascot}
-                          />
-                        ),
-                      },
-                      {
-                        value: "capybara",
-                        label: t.mascotCapybara,
-                        preview: (
-                          <MascotPreview
-                            character="capybara"
-                            enabled={animations && config.mascot}
-                          />
-                        ),
-                      },
-                      {
-                        value: "mochi",
-                        label: t.mascotMochi,
-                        preview: (
-                          <MascotPreview
-                            character="mochi"
-                            enabled={animations && config.mascot}
-                          />
-                        ),
-                      },
-                      {
-                        value: "girl",
-                        label: t.mascotGirl,
-                        preview: (
-                          <MascotPreview
-                            character="girl"
-                            enabled={animations && config.mascot}
-                          />
-                        ),
-                      },
-                      {
-                        value: "custom",
-                        label: mascotDesign?.name || t.mascotOwn,
-                        preview: ownMascot ? (
-                          <MascotPreview
-                            character="custom"
-                            art={ownMascot}
-                            enabled={animations && config.mascot}
-                          />
-                        ) : (
-                          <span
-                            className="preview-screen preview-screen-mascot"
-                            data-character="custom"
-                          >
-                            <span className="mascot-empty">
-                              <svg
-                                viewBox="0 0 24 24"
-                                width="34"
-                                height="34"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                              >
-                                <path d="M12 5v14M5 12h14" />
-                              </svg>
-                            </span>
-                          </span>
-                        ),
-                      },
-                    ]}
-                    onChange={chooseMascot}
-                    onReselect={chooseMascot}
-                  />
-                </SubRow>
-                <SubRow label={t.mascotMake} stacked open={showMascotMaker}>
-                  {showMascotMaker ? (
-                    <div data-spotlight-target="mascot-maker">
-                      <MascotMaker
-                        t={t}
-                        saved={mascotDesign}
-                        link={mascotLink}
-                        enabled={animations}
-                        onUse={({ design }) => {
-                          setMascotLink(null);
-                          update(
-                            {
-                              ...(config.mascot ? {} : { mascot: true }),
-                              mascotDesign: design,
-                              mascotCharacter: "custom",
-                            },
-                            true,
-                          );
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                </SubRow>
-                <SubRow
-                  label={t.mascotAlwaysVisible}
-                  hint={t.mascotAlwaysVisibleHint}
-                  open={config.mascot}
-                >
-                  <Toggle
-                    label={t.mascotAlwaysVisible}
-                    checked={config.mascotAlwaysVisible ?? true}
-                    onChange={(mascotAlwaysVisible) =>
-                      update({ mascotAlwaysVisible })
-                    }
-                  />
-                </SubRow>
-                <SubRow
-                  label={t.mascotBreak}
-                  hint={t.mascotBreakHint}
-                  open={config.mascot}
-                >
-                  <Toggle
-                    label={t.mascotBreak}
-                    checked={config.mascotBreakReminder ?? false}
-                    onChange={(mascotBreakReminder) =>
-                      update({ mascotBreakReminder })
-                    }
-                  />
-                </SubRow>
+                </div>
                 <Row
                   icon={<SettingIcon name="indicators" />}
                   label={t.showIndicators}
@@ -2520,6 +2293,9 @@ export function App() {
                       update({ menuBarIslandHoverExpand })
                     }
                   />
+                </SubRow>
+                <SubRow label={t.mediaSources} hint={t.mediaSourcesHint} stacked open={playerShown}>
+                  <MediaSources selected={config.menuBarMediaSources ?? null} onChange={(menuBarMediaSources) => update({ menuBarMediaSources })} t={t} />
                 </SubRow>
                 <SubRow
                   label={t.musicVisualizer}

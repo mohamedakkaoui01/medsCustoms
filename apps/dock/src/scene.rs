@@ -98,6 +98,7 @@ pub struct SceneInput<'a> {
     pub frame: DockFrame,
     /// Whether the Dock's continuous glass highlight is enabled.
     pub shimmer_enabled: bool,
+    pub dock_style: medscustoms_config::DockStyle,
     /// Whether it wears the Santa hat and the snow.
     pub holiday_theme: bool,
     /// Shown above an icon dragged out of the dock.
@@ -273,10 +274,19 @@ impl Scene {
             scale,
             frame,
             shimmer_enabled,
+            dock_style,
             holiday_theme,
             ..
         } = *input;
-        let radius = layout.height * 0.36;
+        use medscustoms_config::DockStyle;
+        let radius = layout.height * match dock_style {
+            DockStyle::Clean => 0.28,
+            DockStyle::Soft => 0.48,
+            DockStyle::Solid => 0.18,
+            DockStyle::Outline => 0.34,
+        };
+        let theme = theme.dock_surface(dock_style);
+
 
         let root = c.CreateContainerVisual()?;
         root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
@@ -302,7 +312,7 @@ impl Scene {
             rim_geometry,
             bevel,
             shimmer,
-        } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge, true)?;
+        } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge, shimmer_enabled)?;
         if let Some(glass) = &shimmer {
             glass.enabled.set(shimmer_enabled);
         }

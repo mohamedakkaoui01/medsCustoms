@@ -324,51 +324,66 @@ pub struct Narrowing {
     /// Lowercased queries, each extending the one before, with the indices
     /// of the files that matched it.
     steps: Vec<(String, Vec<u32>)>,
+    /// Scores for the most recently ranked file query. The index itself is
+    /// immutable until clear(), while ranking/history remain live.
+    scored_query: String,
+    scores: Vec<(u32, i32)>,
 }
 
 impl Narrowing {
     /// Forgets every query, for a new index or to free the memory.
     pub fn clear(&mut self) {
         self.steps = Vec::new();
+        self.scored_query.clear();
+        self.scores.clear();
     }
 
-    /// Calls `matches` with each file that can match `query`, which says
-    /// whether it did, and remembers those that did.
+    /// Reuse immutable name scores on recomposition, and narrow the next
+    /// longer query to matching file indices without recomputing other rows.
     fn scan<'a>(
         &mut self,
-        query: &str,
+        q: &PreparedQuery<'_>,
         files: &'a [Entry],
-        mut matches: impl FnMut(&'a Entry) -> bool,
+        mut found: impl FnMut(&'a Entry, i32),
     ) {
         if self.files != files.len() {
             self.clear();
             self.files = files.len();
         }
-        while self
-            .steps
-            .last()
-            .is_some_and(|(earlier, _)| !query.starts_with(earlier.as_str()))
-        {
+        let query = q.query;
+        if self.scored_query == query && !query.is_empty() {
+            for &(index, score) in &self.scores {
+                found(&files[index as usize], score);
+            }
+            return;
+        }
+        self.scored_query.clear();
+        self.scored_query.push_str(query);
+        self.scores.clear();
+        while self.steps.last().is_some_and(|(earlier, _)| !query.starts_with(earlier.as_str())) {
             self.steps.pop();
         }
-        let mut test = |&index: &u32| matches(&files[index as usize]);
-        let found: Vec<u32> = match self.steps.last() {
+        let mut matches = |index: u32| {
+            let entry = &files[index as usize];
+            let score = match_score(q, entry);
+            if let Some(score) = score {
+                self.scores.push((index, score));
+                found(entry, score);
+            }
+            score.is_some() || matches!(entry.kind, Kind::App | Kind::Setting)
+        };
+        let indices: Vec<u32> = match self.steps.last() {
             Some((earlier, list)) if earlier == query => {
-                list.iter().for_each(|index| {
-                    test(index);
-                });
+                for &index in list { matches(index); }
                 return;
             }
-            Some((_, list)) => list.iter().copied().filter(|index| test(index)).collect(),
-            None => (0..files.len() as u32)
-                .filter(|index| test(index))
-                .collect(),
+            Some((_, list)) => list.iter().copied().filter(|&index| matches(index)).collect(),
+            None => (0..files.len() as u32).filter(|&index| matches(index)).collect(),
         };
-        if self.steps.len() == NARROWING_STEPS {
-            self.steps.remove(0);
-        }
-        self.steps.push((query.to_owned(), found));
+        if self.steps.len() == NARROWING_STEPS { self.steps.remove(0); }
+        self.steps.push((query.to_owned(), indices));
     }
+
 }
 
 /// Calls `found` with every entry whose name matches, and how well.
@@ -382,14 +397,7 @@ fn scan<'a>(
             found(entry, score);
         }
     }
-    entries.narrowing.scan(q.query, entries.files, |entry| {
-        let score = match_score(q, entry);
-        if let Some(score) = score {
-            found(entry, score);
-        }
-        // Loosely matched kinds are kept in case a longer query matches them.
-        score.is_some() || matches!(entry.kind, Kind::App | Kind::Setting)
-    });
+    entries.narrowing.scan(q, entries.files, found);
 }
 
 #[inline]

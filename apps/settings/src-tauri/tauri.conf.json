@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "medsCustoms",
+  "productName": "MedShell",
   "identifier": "app.medscustoms.settings",
   "build": {
     "frontendDist": "../dist",
@@ -13,7 +13,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "medsCustoms",
+        "title": "MedShell Settings",
         "width": 897,
         "height": 644,
         "minWidth": 680,

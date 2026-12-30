@@ -83,7 +83,7 @@ pub const STRINGS: Strings = Strings {
     verb: "глагол",
     adjective: "прилагательное",
     adverb: "наречие",
-    own_settings: "Параметры поиска medsCustoms",
+    own_settings: "Параметры поиска MedShell",
     own_settings_note: "Настройки этого окна поиска",
     pages: [
         "Дисплей",

@@ -83,7 +83,7 @@ pub const STRINGS: Strings = Strings {
     verb: "動詞",
     adjective: "形容詞",
     adverb: "副詞",
-    own_settings: "medsCustoms 搜尋設定",
+    own_settings: "MedShell 搜尋設定",
     own_settings_note: "此搜尋視窗的偏好設定",
     pages: [
         "顯示",

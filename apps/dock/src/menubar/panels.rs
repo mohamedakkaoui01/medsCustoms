@@ -627,8 +627,9 @@ impl PlayerCanvas<'_> {
             }
         }
         self.draw_progress(gfx, layers, geometry, track)?;
+        self.draw_card_volume(gfx, layers, geometry, px(26.0), geometry.width - px(52.0), px(185.0), track)?;
         if self.library_open {
-            self.draw_library(gfx, layers, geometry, island_height, track, 180.0)?;
+            self.draw_library(gfx, layers, geometry, island_height, track, 210.0)?;
         }
         Ok(())
     }
@@ -1396,7 +1397,7 @@ impl PlayerCanvas<'_> {
                 ));
             }
         }
-        self.draw_card_volume(gfx, layers, geometry, text_x, width, modes_y + small / 2.0)?;
+        self.draw_card_volume(gfx, layers, geometry, text_x, width, modes_y + small / 2.0, track)?;
         if self.library_open {
             let player_height = self.player_height;
             self.draw_library(gfx, layers, geometry, island_height, track, player_height)?;
@@ -1547,7 +1548,8 @@ impl PlayerCanvas<'_> {
 
     /// The card's volume: the speaker, which mutes, then a slider from `left`
     /// that ends where the progress bar does, centred on `center_y`. The same
-    /// output volume as the speaker's capsule; nothing without an output.
+    /// Volume of the resolved active player, never the system endpoint.
+    #[expect(clippy::too_many_arguments, reason = "The slider shares player geometry and state")]
     fn draw_card_volume(
         &mut self,
         gfx: &Gfx,
@@ -1556,8 +1558,9 @@ impl PlayerCanvas<'_> {
         left: f32,
         width: f32,
         center_y: f32,
+        track: &Track,
     ) -> Result<()> {
-        let Some(volume) = self.volume else {
+        let Some(volume) = track.app_volume else {
             return Ok(());
         };
         let px = |v| geometry.px(v);
@@ -1586,7 +1589,7 @@ impl PlayerCanvas<'_> {
             center_y - button / 2.0,
             button,
             button,
-            IslandAction::Mute,
+            IslandAction::PlayerMute(track.player),
         ));
         let start = (left + speaker.width + px(10.0)).round();
         let length = (left + width - start).max(px(1.0));

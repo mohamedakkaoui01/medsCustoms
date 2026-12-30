@@ -2536,7 +2536,7 @@ fn native_card_player_has_every_control_and_opens_the_library_under_itself() -> 
                     assert!(media.contains(&control), "{control:?} at {scale}");
                 }
                 let library = hit(|action| matches!(action, IslandAction::ToggleLibrary));
-                let mute = hit(|action| matches!(action, IslandAction::Mute));
+                let mute = hit(|action| matches!(action, IslandAction::PlayerMute(_)));
                 let volume = hit(|action| matches!(action, IslandAction::Volume(_)));
                 assert_eq!((library.len(), mute.len(), volume.len()), (1, 1, 1));
                 // Every control of the card stays on the card, and none overlap.
@@ -2548,7 +2548,7 @@ fn native_card_player_has_every_control_and_opens_the_library_under_itself() -> 
                             hit.action,
                             IslandAction::Media(_)
                                 | IslandAction::ToggleLibrary
-                                | IslandAction::Mute
+                                | IslandAction::PlayerMute(_)
                                 | IslandAction::Volume(_)
                         )
                     })
@@ -2959,7 +2959,7 @@ fn denied_cursor_does_not_leave_the_hide_timer_spinning() -> Result<()> {
 
 #[test]
 #[ignore = "Requires Windows desktop composition; verifies merged music popup includes the volume capsule"]
-fn native_merged_classic_music_popup_shows_volume_capsule_beside_notch() -> Result<()> {
+fn native_merged_classic_music_popup_embeds_session_volume() -> Result<()> {
     use anyhow::Context;
     use windows::Win32::System::WinRT::{
         CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
@@ -3010,19 +3010,19 @@ fn native_merged_classic_music_popup_shows_volume_capsule_beside_notch() -> Resu
     let volume_hit = bar
         .island_hits
         .iter()
-        .find(|hit| matches!(hit.action, IslandAction::Volume(_)))
+        .find(|hit| matches!(hit.action, IslandAction::Volume(span) if span.horizontal))
         .context("merged classic music popup should expose the vertical volume capsule")?;
     let mute_hit = bar
         .island_hits
         .iter()
-        .find(|hit| matches!(hit.action, IslandAction::Mute))
+        .find(|hit| matches!(hit.action, IslandAction::PlayerMute(_)))
         .context("merged classic music popup should expose the mute button")?;
     assert!(
         volume_hit.bounds.0 >= bar.panel_span.left && volume_hit.bounds.2 <= bar.panel_span.right,
         "panel_span must cover the detached volume capsule so hover does not dismiss it"
     );
     assert!(
-        mute_hit.bounds.1 >= HEIGHT + PANEL_GAP && mute_hit.bounds.3 <= HEIGHT + 180.0,
+        mute_hit.bounds.1 >= HEIGHT && mute_hit.bounds.3 <= HEIGHT + 210.0,
         "volume capsule mute button must stay within the aligned merged height"
     );
 

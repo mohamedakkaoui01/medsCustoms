@@ -145,6 +145,12 @@ pub enum SearchTheme {
     Windows,
     Light,
     Dark,
+    /// Soft translucent glass, following system light/dark.
+    Frosted,
+    /// High contrast crystal glass.
+    Clear,
+    /// Opaque neutral material, following system light/dark.
+    Matte,
     /// The dock's theme. Also what an unknown value from a newer version reads
     /// as (serde needs this fallback last).
     #[default]

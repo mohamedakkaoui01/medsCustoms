@@ -87,6 +87,7 @@ impl App {
         }
 
         if let Some(watch) = &self.dock_media.watch {
+            watch.set_allowed_sources(if menu_wants { self.config.menu_bar_media_sources.clone() } else { None });
             let desired_local = (
                 self.config.menu_bar_local_music,
                 self.config.menu_bar_music_folder.clone(),

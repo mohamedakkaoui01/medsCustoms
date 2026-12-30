@@ -285,10 +285,10 @@ fn the_weather_is_read_for_the_dock_or_a_menu_bar_that_shows_it() {
 }
 
 #[test]
-fn santa_is_enabled_by_default_without_replacing_saved_mascot_choices()
+fn retired_mascot_defaults_off_without_losing_legacy_choices()
 -> Result<(), serde_json::Error> {
     assert_eq!(Config::default().mascot_character, MascotCharacter::Santa);
-    assert!(Config::default().mascot);
+    assert!(!Config::default().mascot);
     assert!(!Config::default().mascot_break_reminder);
     let saved: Config = serde_json::from_str(r#"{"mascot":false,"mascotCharacter":"crab"}"#)?;
     assert!(!saved.mascot);
@@ -328,11 +328,15 @@ fn other_displays_bars_dim_only_when_chosen() -> Result<(), serde_json::Error> {
 }
 
 #[test]
-fn the_holiday_theme_is_off_until_turned_on() -> Result<(), serde_json::Error> {
+fn legacy_holiday_and_shimmer_settings_are_disabled_when_loaded() -> Result<(), serde_json::Error> {
     let older: Config = serde_json::from_str("{}")?;
     assert!(!older.holiday_theme);
     let on: Config = serde_json::from_str(r#"{"holidayTheme":true}"#)?;
     assert!(on.holiday_theme);
+    assert!(!on.sanitized().holiday_theme);
+    let legacy: Config = serde_json::from_str(r#"{"dockShimmer":true,"mascot":true}"#)?;
+    let clean = legacy.sanitized();
+    assert!(!clean.dock_shimmer && !clean.mascot);
     Ok(())
 }
 

@@ -83,7 +83,7 @@ pub const STRINGS: Strings = Strings {
     verb: "fiil",
     adjective: "sıfat",
     adverb: "zarf",
-    own_settings: "medsCustoms Arama Ayarları",
+    own_settings: "MedShell Arama Ayarları",
     own_settings_note: "Bu arama penceresinin tercihleri",
     pages: [
         "Ekran",
