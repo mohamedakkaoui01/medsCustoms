@@ -9,6 +9,10 @@ on:
         required: false
         default: ''
   push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/windows-release.yml'
     tags:
       - 'v*'
 
@@ -21,7 +25,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.alias_release_tag == ''
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.alias_release_tag == '')
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -144,14 +148,14 @@ jobs:
 
   add-download-alias:
     name: Add permanent download filename to an existing signed release
-    if: github.event_name == 'workflow_dispatch' && inputs.alias_release_tag != ''
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.alias_release_tag != '')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ inputs.alias_release_tag }}
+      RELEASE_TAG: ${{ github.event_name == 'push' && 'v0.1.58' || inputs.alias_release_tag }}
     steps:
       - name: Reuse the existing signed installer
         shell: bash
@@ -161,6 +165,10 @@ jobs:
             echo "Expected a release tag such as v0.1.58" >&2
             exit 1
           fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq 'medsCustoms-setup.exe'; then
+            echo "Permanent download filename already present."
+            exit 0
+          fi
           version="${RELEASE_TAG#v}"
           installer="medsCustoms_${version}_x64-setup.exe"
           work="$(mktemp -d)"
@@ -169,7 +177,7 @@ jobs:
             --pattern "$installer" --pattern "$installer.sig" --pattern latest.json
           # Only alias a release carrying the updater manifest and matching signature.
           jq -e --arg version "$version" --arg filename "$installer" \
-            --arg signature "$(cat "$work/$installer.sig")" \
+            --arg signature "$(tr -d '\r\n' < "$work/$installer.sig")" \
             '.version == $version and
              (.platforms["windows-x86_64"].url | endswith("/" + $filename)) and
              .platforms["windows-x86_64"].signature == $signature' "$work/latest.json" >/dev/null
