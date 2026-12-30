@@ -2,6 +2,12 @@ name: Build Windows installer
 
 on:
   workflow_dispatch:
+    inputs:
+      alias_release_tag:
+        description: 'Existing signed release to add the permanent download filename to (optional)'
+        type: string
+        required: false
+        default: ''
   push:
     tags:
       - 'v*'
@@ -15,6 +21,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.alias_release_tag == ''
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -126,6 +133,45 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Use the same filename on every release for GitHub's /releases/latest/download/ link.
+          # Keep the versioned installer and signature for the Tauri update manifest.
+          $setup = @(Get-ChildItem upload -File -Filter '*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Expected exactly one signed installer' }
+          Copy-Item -LiteralPath $setup[0].FullName -Destination 'upload/medsCustoms-setup.exe'
           $assets = (Get-ChildItem upload -File).FullName
           gh release create $env:GITHUB_REF_NAME @assets --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "medsCustoms $env:GITHUB_REF_NAME" --generate-notes
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
+
+  add-download-alias:
+    name: Add permanent download filename to an existing signed release
+    if: github.event_name == 'workflow_dispatch' && inputs.alias_release_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.alias_release_tag }}
+    steps:
+      - name: Reuse the existing signed installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a release tag such as v0.1.58" >&2
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          installer="medsCustoms_${version}_x64-setup.exe"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir "$work" \
+            --pattern "$installer" --pattern "$installer.sig" --pattern latest.json
+          # Only alias a release carrying the updater manifest and matching signature.
+          jq -e --arg version "$version" --arg filename "$installer" \
+            --arg signature "$(cat "$work/$installer.sig")" \
+            '.version == $version and
+             (.platforms["windows-x86_64"].url | endswith("/" + $filename)) and
+             .platforms["windows-x86_64"].signature == $signature' "$work/latest.json" >/dev/null
+          cp "$work/$installer" "$work/medsCustoms-setup.exe"
+          gh release upload "$RELEASE_TAG" "$work/medsCustoms-setup.exe" --repo "$GITHUB_REPOSITORY"
