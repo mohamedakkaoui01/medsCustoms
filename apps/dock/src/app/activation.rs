@@ -25,7 +25,7 @@ use crate::flight::{Flight, Placement as FlightPlacement, stand_in};
 use super::{
     App, Bounce, EXTERNAL_LAUNCH_HOPS, Entry, HIDE_DELAY_MS, HIDE_TIMER, LAST_FRONT,
     MAX_PENDING_CREATED, Outside, Role, STAND_IN_DELAY_MS, STAND_IN_TIMER, SWITCHER_APPEAR,
-    SWITCHER_ECHO, SWITCHER_POLL_MS, SWITCHER_TIMER, SwitcherFollow,
+    SWITCHER_ECHO, SWITCHER_POLL_MS, SWITCHER_TIMER, SYNC_TIMER, SwitcherFollow,
     feedback::active_attention_window,
     preferences::{explorer_id, save_settings},
     window_id, window_of,
@@ -1169,9 +1169,13 @@ impl App {
     pub(super) fn on_foreground_changed(&mut self) -> Result<()> {
         self.close_preview();
         let foreground = tracker::foreground_window();
-        medscustoms_shell::desktop_icons::foreground_changed(tracker::is_wallpaper(HWND(
-            foreground as *mut _,
-        )));
+        let desktop = tracker::is_wallpaper(HWND(foreground as *mut _));
+        medscustoms_shell::desktop_icons::foreground_changed(desktop);
+        if desktop {
+            // The foreground event can precede completion of Show Desktop.
+            // One coalesced sync checks the final native z-order.
+            unsafe { SetTimer(Some(self.input), SYNC_TIMER, 180, None) };
+        }
         let identity_changed = self.tracker.refresh_browser(foreground);
         self.flights.retain(|flight| flight.is_current(foreground));
         if identity_changed {

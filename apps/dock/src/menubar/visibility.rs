@@ -2,7 +2,7 @@
 //! pointer at the screen edge and the strip the bar reserves.
 
 use anyhow::Result;
-use medscustoms_shell::{appbar::Edge, system};
+use medscustoms_shell::{appbar::Edge, system, tracker};
 use std::{
     sync::atomic::Ordering,
     time::{Duration, Instant},
@@ -16,7 +16,7 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::{
-                GetCursorPos, HWND_TOPMOST, KillTimer, PostMessageW, SWP_HIDEWINDOW,
+                GetCursorPos, HWND_TOPMOST, IsWindowVisible, KillTimer, PostMessageW, SWP_HIDEWINDOW,
                 SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOREDRAW, SWP_NOZORDER, SWP_SHOWWINDOW,
                 SetTimer, SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
             },
@@ -89,7 +89,23 @@ fn plan_window_placement(
     }
 }
 
+fn reservation_height(visible: bool, reserves: bool, bar_height: i32) -> i32 {
+    if visible && reserves { bar_height } else { 0 }
+}
+
 impl MenuBar {
+    /// Windows Show Desktop may park a window without changing our desired
+    /// visibility. Recover only an otherwise-shown bar to avoid hover flicker.
+    pub(crate) fn recover_desktop_visibility(&mut self) -> Result<()> {
+        if self.visible && (!self.auto_hide || self.revealed)
+            && (!unsafe { IsWindowVisible(self.hwnd) }.as_bool()
+                || tracker::foreground_desktop_covers(self.hwnd, self.bounds)) {
+            self.placed_window = None;
+            self.place()?;
+        }
+        Ok(())
+    }
+
     /// On unlock the shell may have forgotten a strip on any display.
     /// Stay out of our own settings broadcasts and never move the app.
     pub(crate) fn repair_work_areas(&mut self) {
@@ -914,7 +930,7 @@ impl MenuBar {
         }
         // An auto-hiding or intelligent bar leaves the whole screen to the
         // windows.
-        let strip = if self.reserves() { bar_height } else { 0 };
+        let strip = reservation_height(self.visible, self.reserves(), bar_height);
         if let Some(appbar) = &mut self.appbar {
             appbar.reserve(Edge::Top, bounds, strip);
         }
@@ -1107,6 +1123,13 @@ fn entered_tray(previous: Option<Tip>, next: Option<Tip>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_for_fullscreen_releases_the_work_area() {
+        assert_eq!(reservation_height(true, true, 28), 28);
+        assert_eq!(reservation_height(false, true, 28), 0);
+        assert_eq!(reservation_height(true, false, 28), 0);
+    }
 
     #[test]
     fn tray_hover_refreshes_once_per_visit() {

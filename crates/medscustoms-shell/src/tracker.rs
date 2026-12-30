@@ -53,12 +53,13 @@ pub use hidden::{has_hidden_main_window, hidden_main_windows};
 pub use topmost::{clear_topmost, is_topmost};
 
 pub use fullscreen::{
-    display_is_fullscreen, foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
+    align_borderless_game, display_is_fullscreen, foreground_desktop_covers,
+    foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
 };
 
 /// Game-library paths, including custom Rocket League installation locations.
-/// Used only to leave these programs alone: never move them, alter their
-/// transitions or load the minimize-animation hook into them.
+/// Used to avoid altering games or their transitions; only a detected
+/// borderless window displaced by our menu bar is corrected.
 #[must_use]
 pub fn is_game_image(image: &str) -> bool {
     const GAME_FOLDERS: [&str; 9] = [

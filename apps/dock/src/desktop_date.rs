@@ -339,7 +339,7 @@ impl Widget {
         let front = HWND(tracker::foreground_window() as *mut _);
         let after = if !tracker::is_wallpaper(front) {
             HWND_BOTTOM
-        } else if self.above_desktop() {
+        } else if self.above_desktop(front) {
             return;
         } else if tracker::is_topmost(front.0 as isize) {
             HWND_TOPMOST
@@ -360,7 +360,7 @@ impl Widget {
         }
     }
 
-    fn above_desktop(&self) -> bool {
+    fn above_desktop(&self, desktop: HWND) -> bool {
         let mut below = self.hwnd;
         // SAFETY: Read-only walk; ends at the last window or a stale one.
         unsafe {
@@ -369,7 +369,7 @@ impl Widget {
                     return false;
                 };
                 below = next;
-                if IsWindowVisible(below).as_bool() && tracker::is_wallpaper(below) {
+                if below == desktop && IsWindowVisible(below).as_bool() {
                     return IsWindowVisible(self.hwnd).as_bool();
                 }
             }

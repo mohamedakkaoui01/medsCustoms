@@ -16,7 +16,7 @@ use windows::{
         Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
-            WindowsAndMessaging::{GetCursorPos, IsWindowVisible, KillTimer, PostMessageW, SetTimer},
+            WindowsAndMessaging::{GetCursorPos, IsIconic, IsWindowVisible, KillTimer, PostMessageW, SetTimer},
         },
     },
     core::BOOL,
@@ -666,8 +666,17 @@ impl App {
     fn shown_windows(&self) -> Vec<RECT> {
         self.windows
             .iter()
-            .filter(|window| !window.minimized && !tracker::is_cloaked(HWND(window.hwnd as *mut _)))
-            .filter_map(|window| tracker::visible_rect(window.hwnd))
+            .filter_map(|window| {
+                let hwnd = HWND(window.hwnd as *mut _);
+                // Read the current native state instead of a cached minimized
+                // flag during the asynchronous Win+D transition.
+                if !unsafe { IsWindowVisible(hwnd) }.as_bool()
+                    || unsafe { IsIconic(hwnd) }.as_bool() || tracker::is_cloaked(hwnd) {
+                    return None;
+                }
+                let rect = tracker::visible_rect(window.hwnd)?;
+                (!tracker::foreground_desktop_covers(hwnd, rect)).then_some(rect)
+            })
             .collect()
     }
 
@@ -759,6 +768,7 @@ impl App {
             }
         });
         if let Some(bar) = &mut self.menubar {
+            let reserves = !self.config.menu_bar_auto_hide && !self.config.menu_bar_smart_hide;
             // A lone bar has no other display's bar to tell it from.
             let followed = self
                 .followed_display
@@ -770,6 +780,9 @@ impl App {
             {
                 crate::recovery::graphics_error(&error);
                 medscustoms_shell::log::line(&format!("visibilidad de la barra superior: {error:#}"));
+            }
+            if bar_display_fullscreen && reserves {
+                tracker::align_borderless_game(monitor.screen, bar.bounds());
             }
             // Runs when a window comes to the front and once it stops moving:
             // its title bar must not open, or be dropped, under the bar.
@@ -793,6 +806,9 @@ impl App {
             if let Err(error) = bar.set_covered(&self.gfx, covered) {
                 medscustoms_shell::log::line(&format!("ocultación inteligente de la barra: {error:#}"));
             }
+            if let Err(error) = bar.recover_desktop_visibility() {
+                crate::recovery::graphics_error(&error);
+            }
             // The copies on the other displays, each for its own display.
             let front_rect = (self.config.menu_bar_smart_hide
                 && self.windows.iter().any(|window| window.hwnd == front))
@@ -812,6 +828,12 @@ impl App {
                     });
                 if let Err(error) = result {
                     medscustoms_shell::log::line(&format!("barra superior en otra pantalla: {error:#}"));
+                }
+                if full && reserves {
+                    tracker::align_borderless_game(display, mirror.bounds());
+                }
+                if let Err(error) = mirror.recover_desktop_visibility() {
+                    crate::recovery::graphics_error(&error);
                 }
             }
             bar.sync_music_meter();
@@ -879,9 +901,12 @@ impl App {
         }
         // A live placement guard may have hidden the native windows before
         // the state machine observed fullscreen. Recover that case as well.
-        if !fullscreen && !cfg!(test) && self.stage.is_some()
-            && !unsafe { IsWindowVisible(self.input) }.as_bool()
-        {
+        if !fullscreen && !cfg!(test) && self.stage.as_ref().is_some_and(|stage| {
+            !unsafe { IsWindowVisible(self.input) }.as_bool()
+                || !unsafe { IsWindowVisible(self.visual) }.as_bool()
+                || tracker::foreground_desktop_covers(self.input, stage.window_zone)
+                || tracker::foreground_desktop_covers(self.visual, stage.window_zone)
+        }) {
             self.place_windows()?;
         }
         if !fullscreen && !mirror_fullscreen && !bar_display_fullscreen {
@@ -891,6 +916,9 @@ impl App {
             }
         }
         self.update_smart_hiding()?;
+        if tracker::is_wallpaper(HWND(front as *mut _)) {
+            self.settle_desktop_date();
+        }
         if display_apps_changed {
             self.refresh()?;
             self.sync_preview()?;
