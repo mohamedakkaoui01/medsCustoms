@@ -179,6 +179,8 @@ impl MenuBar {
             look: None,
             zones: Vec::new(),
             visible,
+            start_held: false,
+            start_over_game: false,
             auto_hide,
             hide_setting: auto_hide,
             smart: false,
@@ -403,6 +405,30 @@ impl MenuBar {
         (HEIGHT * scale).round() as i32
     }
 
+    /// Start is a temporary reveal, not permission to reserve space inside
+    /// a game. Use the same state for the primary bar and its mirrors.
+    pub fn set_shell_visibility(&mut self, gfx: &Gfx, visible: bool, start: bool, over_game: bool) -> Result<()> {
+        let previous_start = self.start_held;
+        let old_reserves = self.reserves();
+        self.start_held = start;
+        self.start_over_game = over_game;
+        let already_visible = self.visible == visible;
+        self.set_visible(visible)?;
+        if already_visible && old_reserves != self.reserves() {
+            self.place()?;
+        }
+        if start && visible {
+            self.hover(gfx, true)?;
+        } else if previous_start && visible {
+            let mut cursor = POINT::default();
+            let inside = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) }.is_ok()
+                && cursor.x >= self.bounds.left && cursor.x < self.bounds.right
+                && cursor.y >= self.bounds.top && cursor.y < self.bounds.bottom;
+            if !inside { self.hover(gfx, false)?; }
+        }
+        Ok(())
+    }
+
     pub fn set_visible(&mut self, visible: bool) -> Result<()> {
         if self.visible == visible {
             return Ok(());
@@ -500,7 +526,7 @@ impl MenuBar {
     /// are maximized below it: only while it neither auto-hides nor hides
     /// intelligently.
     pub(super) fn reserves(&self) -> bool {
-        !self.hide_setting && !self.smart
+        !self.hide_setting && !self.smart && !self.start_over_game
     }
 
     /// Where the bar is on screen, shown or not.

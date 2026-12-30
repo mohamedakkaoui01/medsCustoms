@@ -602,7 +602,7 @@ pub fn set_app_audio_mute(pids: &[u32], muted: bool) -> bool {
 
 /// Resolve a media session by its Windows source identity, never by its
 /// localized display name. Unknown and ambiguous applications expose no slider.
-fn media_controls(source: &str) -> Vec<ISimpleAudioVolume> {
+fn media_controls(source: &str) -> Vec<(String, ISimpleAudioVolume)> {
     use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     let source = source.trim();
     let source = source.strip_prefix("shell:AppsFolder\\").unwrap_or(source);
@@ -634,7 +634,7 @@ fn media_controls(source: &str) -> Vec<ISimpleAudioVolume> {
             let _ = CloseHandle(process);
             if aumid.as_ref().is_some_and(|id| source.eq_ignore_ascii_case(id))
                 || path.as_ref().is_some_and(|path| source.eq_ignore_ascii_case(path)) {
-                exact.push(volume);
+                exact.push((path.unwrap_or_default().to_ascii_lowercase(), volume));
             } else if let Some(path) = path
                 && !source.contains(['\\', '/', ':', '!'])
                 && std::path::Path::new(&path).file_name().and_then(|name| name.to_str())
@@ -648,16 +648,149 @@ fn media_controls(source: &str) -> Vec<ISimpleAudioVolume> {
     if !exact.is_empty() { return exact; }
     if let Some((first, _)) = by_exe.first()
         && by_exe.iter().all(|(path, _)| path == first) {
-        return by_exe.into_iter().map(|(_, volume)| volume).collect();
+        return by_exe;
     }
     Vec::new()
 }
 
+/// Spotify's player gain and Windows' audio-session gain are separate.
+/// Use a writable, unambiguous native accessibility slider when available,
+/// without keyboard injection, account tokens, or changing other sessions.
+/// The audio mixer remains a fallback for unavailable app controls.
+mod app_volume_slider {
+    use std::{cell::RefCell, time::{Duration, Instant}};
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM},
+            System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+            UI::{
+                Accessibility::{CUIAutomation8, IUIAutomation2, IUIAutomationRangeValuePattern,
+                    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_SliderControlTypeId,
+                    UIA_RangeValuePatternId},
+                WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
+            },
+        },
+        core::BOOL,
+    };
+
+    type Slider = IUIAutomationRangeValuePattern;
+    struct Cache {
+        image: String,
+        until: Instant,
+        slider: Option<Slider>,
+    }
+    thread_local! { static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) }; }
+
+    // Only a matched Spotify process; browser tabs and other arbitrary
+    // sliders (seek, equalizer, video volume) must never be manipulated.
+    pub(super) fn matched_image(controls: &[(String, super::ISimpleAudioVolume)]) -> Option<&str> {
+        let image = controls.first()?.0.as_str();
+        if !image.rsplit(['\\', '/']).next()?.eq_ignore_ascii_case("Spotify.exe")
+            || !controls.iter().all(|(path, _)| path == image) { return None; }
+        Some(image)
+    }
+
+    fn find(image: &str) -> Option<Slider> {
+        unsafe extern "system" fn collect(hwnd: HWND, context: LPARAM) -> BOOL {
+            let windows = unsafe { &mut *(context.0 as *mut Vec<HWND>) };
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() { windows.push(hwnd); }
+            true.into()
+        }
+        let mut windows: Vec<HWND> = Vec::new();
+        // SAFETY: UIA runs on the existing background media MTA. Queries have
+        // timeouts and never transfer focus to the player's window.
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&raw mut windows as isize));
+            let automation: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+            automation.SetConnectionTimeout(150).ok()?;
+            automation.SetTransactionTimeout(150).ok()?;
+            automation.SetAutoSetFocus(false).ok()?;
+            let condition = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_SliderControlTypeId.0.into()).ok()?;
+            let mut matched = None;
+            for hwnd in windows {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if !crate::tracker::process_image(pid).is_some_and(|path| path.eq_ignore_ascii_case(image)) { continue; }
+                let Ok(root) = automation.ElementFromHandle(hwnd) else { continue; };
+                let Ok(nodes) = root.FindAll(TreeScope_Descendants, &condition) else { continue; };
+                let count = nodes.Length().ok()?;
+                if count > 64 { return None; }
+                for index in 0..count {
+                    let node = nodes.GetElement(index).ok()?;
+                    let name = node.CurrentName().ok()?.to_string();
+                    if !name.trim().eq_ignore_ascii_case("Volume") { continue; }
+                    if !node.CurrentIsEnabled().ok()?.as_bool() { continue; }
+                    let Ok(slider) = node.GetCurrentPatternAs::<Slider>(UIA_RangeValuePatternId) else { continue; };
+                    if slider.CurrentIsReadOnly().ok()?.as_bool() { continue; }
+                    if matched.is_some() { return None; }
+                    matched = Some(slider);
+                }
+            }
+            matched
+        }
+    }
+
+    fn invalidate() {
+        CACHE.with(|cache| *cache.borrow_mut() = None);
+    }
+
+    fn slider(image: &str) -> Option<Slider> {
+        CACHE.with(|cell| {
+            let mut cache = cell.borrow_mut();
+            if let Some(entry) = cache.as_ref()
+                && entry.image == image && Instant::now() < entry.until
+            {
+                return entry.slider.clone();
+            }
+            let slider = find(image);
+            // Avoid a cross-process tree search on every frame/drag update;
+            // retry missing controls when the player window becomes available.
+            *cache = Some(Cache {
+                image: image.to_owned(), until: Instant::now() + Duration::from_secs(5),
+                slider: slider.clone(),
+            });
+            slider
+        })
+    }
+
+    fn range(slider: &Slider) -> Option<(f64, f64)> {
+        let min = unsafe { slider.CurrentMinimum() }.ok()?;
+        let max = unsafe { slider.CurrentMaximum() }.ok()?;
+        (min.is_finite() && max.is_finite() && max > min).then_some((min, max))
+    }
+
+    pub(super) fn read(image: &str) -> Option<u8> {
+        let slider = slider(image)?;
+        let value = range(&slider).and_then(|(min, max)| {
+            let value = unsafe { slider.CurrentValue() }.ok()?;
+            value.is_finite().then(|| ((value - min) / (max - min) * 100.0).clamp(0.0, 100.0).round() as u8)
+        });
+        if value.is_none() { invalidate(); }
+        value
+    }
+
+    pub(super) fn set(image: &str, percent: u8) -> bool {
+        let Some(slider) = slider(image) else { return false; };
+        let success = range(&slider).is_some_and(|(min, max)| {
+            let value = min + (max - min) * f64::from(percent.min(100)) / 100.0;
+            unsafe { slider.SetValue(value) }.is_ok()
+        });
+        if !success {
+            CACHE.with(|cache| *cache.borrow_mut() = Some(Cache {
+                image: image.to_owned(), until: Instant::now() + Duration::from_secs(5), slider: None,
+            }));
+        }
+        success
+    }
+}
+
 pub fn media_app_volume(source: &str) -> Option<Volume> {
-    let volume = media_controls(source).into_iter().next()?;
+    let controls = media_controls(source);
+    let (_, volume) = controls.first()?;
     // SAFETY: The control is a live COM object on this apartment.
     unsafe {
-        let percent = (volume.GetMasterVolume().ok()?.clamp(0.0, 1.0) * 100.0).round() as u8;
+        let percent = app_volume_slider::matched_image(&controls).and_then(app_volume_slider::read)
+            .or_else(|| volume.GetMasterVolume().ok().map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8))?;
         let muted = volume.GetMute().ok()?.as_bool();
         Some(Volume { percent, muted, level: if muted || percent == 0 { 0 } else { 1 + (percent - 1) / 34 } })
     }
@@ -665,12 +798,17 @@ pub fn media_app_volume(source: &str) -> Option<Volume> {
 
 pub fn change_media_app_volume(source: &str, percent: Option<u8>) {
     let controls = media_controls(source);
+    let native = percent.is_some_and(|percent| app_volume_slider::matched_image(&controls)
+        .is_some_and(|image| app_volume_slider::set(image, percent)));
     // SAFETY: All controls were matched against the source identity above.
     unsafe {
-        let muted = controls.first().and_then(|v| v.GetMute().ok()).map(|v| !v.as_bool());
-        for control in controls {
+        let muted = controls.first().and_then(|(_, v)| v.GetMute().ok()).map(|v| !v.as_bool());
+        for (_, control) in controls {
             if let Some(percent) = percent {
-                let _ = control.SetMasterVolume(f32::from(percent.min(100)) / 100.0, core::ptr::null());
+                // Don't apply two gains when the actual app slider is writable.
+                if !native {
+                    let _ = control.SetMasterVolume(f32::from(percent.min(100)) / 100.0, core::ptr::null());
+                }
                 if percent > 0 { let _ = control.SetMute(false, core::ptr::null()); }
             } else if let Some(muted) = muted {
                 let _ = control.SetMute(muted, core::ptr::null());

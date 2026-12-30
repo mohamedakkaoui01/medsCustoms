@@ -592,7 +592,7 @@ export const applyWallpaper = async (id: number) => {
 
 export interface WallpaperLibrary {
   custom: { id: string; name: string; preview: string }[];
-  hidden: number[];
+  deletedCatalog: number[];
 }
 export const loadWallpaperLibrary = () =>
   invoke<WallpaperLibrary>("wallpaper_library");
@@ -600,8 +600,8 @@ export const importCustomWallpaper = () =>
   invoke<WallpaperLibrary>("import_custom_wallpaper", { images: "PNG, JPEG, BMP" });
 export const removeCustomWallpaper = (id: string) =>
   invoke<WallpaperLibrary>("remove_custom_wallpaper", { id });
-export const hideCatalogWallpaper = (id: number, hidden: boolean) =>
-  invoke<WallpaperLibrary>("set_catalog_wallpaper_hidden", { id, hidden });
+export const removeCatalogWallpaper = (id: number) =>
+  invoke<WallpaperLibrary>("remove_catalog_wallpaper", { id });
 export const applyCustomWallpaper = async (id: string) => {
   await invoke<void>("apply_custom_wallpaper", { id });
   wallpaperRequest = undefined;

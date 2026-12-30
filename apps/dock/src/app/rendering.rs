@@ -718,7 +718,7 @@ impl App {
         self.render()?;
         // Last: reserving space is a synchronous call to Explorer (40-60 ms
         // measured), and the dock is already on screen meanwhile.
-        self.sync_dock_reservation(tracker::display_is_fullscreen(screen));
+        self.sync_dock_reservation(tracker::display_is_fullscreen(screen) || tracker::fullscreen_behind_start(screen));
         self.sync_dock_mirrors(screen)?;
         self.sync_desktop_icons();
         self.sync_desktop_corner();

@@ -321,7 +321,9 @@ function fixture(
           case "media_sources":
             return galleryNative.mediaSources ?? [];
           case "wallpaper_library":
-            return galleryNative.wallpaperLibrary ?? { custom: [], hidden: [] };
+            return galleryNative.wallpaperLibrary ?? { custom: [], deletedCatalog: [] };
+          case "remove_catalog_wallpaper":
+            return galleryNative.removeCatalog?.(args.id);
           case "wallpaper_selection":
             return typeof galleryNative.selection === "function"
               ? galleryNative.selection()
@@ -646,7 +648,7 @@ test("each section renders only its own controls, in every language and visibili
 const wallpaperButtons = (view) =>
   [...elements(view.body())]
     .filter(
-      (node) => node.type === "button" && "data-wallpaper-id" in node.props,
+      (node) => node.type === "button" && typeof node.props["data-wallpaper-id"] === "number",
     )
     .sort(
       (a, b) => a.props["data-wallpaper-id"] - b.props["data-wallpaper-id"],
@@ -922,6 +924,36 @@ test("the gallery bundles only offline previews and appears only inside Appearan
         "rendering must never change the desktop",
       );
     }
+  }
+});
+
+test("imported and bundled wallpaper tiles share one grid and deleting a catalog tile removes it", async () => {
+  const custom = [{ id: "custom-a", name: "My photo", preview: "data:," }];
+  let removed;
+  const view = fixture("gallery", {}, undefined, {
+    wallpaperLibrary: { custom, deletedCatalog: [1] },
+    removeCatalog: (id) => {
+      removed = id;
+      return { custom, deletedCatalog: [1, id] };
+    },
+  });
+  const unmount = await view.mount();
+  try {
+    const grid = [...elements(view.body())].find((node) => node.props.className === "wallpaper-grid");
+    assert.ok(grid);
+    const nodes = [...elements(grid)];
+    assert.ok(nodes.some((node) => node.props.title === "My photo"));
+    assert.ok(!wallpaperButtons(view).some((node) => node.props["data-wallpaper-id"] === 1));
+    const button = nodes.find((node) => node.props.className === "wallpaper-remove"
+      && node.props["aria-label"] === `${texts.en.wallpaperRemove}: ${texts.en.wallpaperNames[1]}`);
+    assert.ok(button);
+    await button.props.onClick();
+    await settle();
+    assert.equal(removed, 2);
+    assert.ok(!wallpaperButtons(view).some((node) => node.props["data-wallpaper-id"] === 2));
+    assert.doesNotMatch(renderToStaticMarkup(view.body()), /Removed from your library/);
+  } finally {
+    unmount();
   }
 });
 

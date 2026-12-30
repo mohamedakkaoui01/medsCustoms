@@ -155,7 +155,7 @@ impl MenuBar {
             self.cancel_island_hover();
         }
         // A notice keeps the bar down until it is answered or expires.
-        if !inside && self.holds_notice() {
+        if !inside && (self.holds_notice() || self.start_held) {
             return Ok(());
         }
         if !inside && self.panel.is_some() {

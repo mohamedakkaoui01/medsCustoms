@@ -91,12 +91,14 @@ impl Theme {
         self.sheen = 0;
         let light = self.light;
         let translucent = self.glass.is_translucent();
+        // A DWM host backdrop can make bright wallpaper patches look frosted.
+        // No dock style should sample a blurred or refracted backdrop.
+        self.glass = if translucent { Glass::Translucent } else { Glass::Solid };
         self.tint = match style {
-            DockStyle::Clean => if light {
-                rgba(240, 241, 244, if translucent { 144 } else { 255 })
-            } else {
-                rgba(29, 30, 34, if translucent { 168 } else { 255 })
-            },
+            DockStyle::Clean => {
+                self.glass = Glass::Solid;
+                if light { rgba(240, 241, 244, 255) } else { rgba(29, 30, 34, 255) }
+            }
             DockStyle::Soft => if light {
                 rgba(250, 250, 252, if translucent { 195 } else { 255 })
             } else {
@@ -390,5 +392,30 @@ impl Theme {
         root.Children()?.InsertAtTop(&material.glass)?;
         root.Children()?.InsertAtTop(&material.rim)?;
         Ok(root)
+    }
+}
+
+#[cfg(test)]
+mod dock_surface_tests {
+    use super::*;
+    use medscustoms_config::DockStyle;
+
+    #[test]
+    fn dock_styles_never_use_frost_or_lens_effects() {
+        for material in Material::ALL {
+            for glass in Glass::ALL {
+                for light in [false, true] {
+                    for style in [DockStyle::Clean, DockStyle::Soft, DockStyle::Solid, DockStyle::Outline] {
+                        let theme = Theme::new(Look { material, light, glass }).dock_surface(style);
+                        assert!(!theme.has_backdrop());
+                        assert!(!theme.lens);
+                        assert_eq!(theme.sheen, 0);
+                        if matches!(style, DockStyle::Clean | DockStyle::Solid) {
+                            assert_eq!(theme.tint.A, 255);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

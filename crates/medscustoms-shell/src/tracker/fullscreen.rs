@@ -6,7 +6,7 @@ use windows::{
         Graphics::Gdi::ClientToScreen,
         System::Threading::GetCurrentProcessId,
         UI::WindowsAndMessaging::{
-            EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow,
+            EnumWindows, FindWindowExW, GetAncestor, GetCursorPos, GetGUIThreadInfo, GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetForegroundWindow,
             GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, GW_HWNDPREV,
             IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
             WS_CAPTION, WS_MAXIMIZE, WS_THICKFRAME, SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOOWNERZORDER, SWP_NOSIZE,
@@ -59,6 +59,11 @@ pub fn foreground_is_fullscreen(screen: RECT) -> bool {
 /// the menu bar back over a game or video still full screen on the other.
 #[must_use]
 pub fn display_is_fullscreen(screen: RECT) -> bool {
+    // Start and the desktop context menu are intentional shell interaction,
+    // even when a borderless game retains a full-screen HWND behind them.
+    if start_shows_on(screen) || desktop_interaction_on(screen) {
+        return false;
+    }
     if foreground_is_fullscreen(screen) {
         return true;
     }
@@ -73,6 +78,75 @@ pub fn display_is_fullscreen(screen: RECT) -> bool {
         }
     }
     top_window_on(screen).is_some_and(|hwnd| fullscreen_owner_chain(hwnd, screen))
+}
+
+/// Keep the game work area intact while Start temporarily reveals the shell.
+pub fn fullscreen_behind_start(screen: RECT) -> bool {
+    start_shows_on(screen) && (foreground_is_fullscreen(screen)
+        || top_window_on(screen).is_some_and(|hwnd| fullscreen_owner_chain(hwnd, screen)))
+}
+
+/// Start can be shown above a game without minimizing the game. Restrict
+/// the exception to Start's own monitor and only while the host is visible.
+pub fn start_shows_on(screen: RECT) -> bool {
+    let front = unsafe { GetForegroundWindow() };
+    let _ = crate::launcher::is_start_window(front);
+    crate::launcher::start_is_shown()
+        && crate::launcher::start_point().is_some_and(|point| point_on_screen(point, screen))
+}
+
+fn point_on_screen(point: POINT, screen: RECT) -> bool {
+    point.x >= screen.left && point.x < screen.right
+        && point.y >= screen.top && point.y < screen.bottom
+}
+
+/// Resolve an Explorer desktop popup to its actual owner. Never treat an
+/// arbitrary application's context menu as the desktop.
+fn desktop_owner(mut hwnd: HWND) -> Option<HWND> {
+    unsafe {
+        for _ in 0..16 {
+            if hwnd.is_invalid() { break; }
+            let root = GetAncestor(hwnd, GA_ROOT);
+            if is_wallpaper(root) && IsWindowVisible(root).as_bool() && !is_cloaked(root) {
+                return Some(root);
+            }
+            hwnd = GetWindow(root, GW_OWNER).ok()?;
+        }
+    }
+    None
+}
+
+fn foreground_desktop() -> Option<HWND> {
+    unsafe {
+        let front = GetForegroundWindow();
+        if let Some(desktop) = desktop_owner(front) { return Some(desktop); }
+        let thread = GetWindowThreadProcessId(front, None);
+        if thread == 0 { return None; }
+        let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(thread, &mut info).is_ok()
+            && (info.flags.contains(GUI_INMENUMODE) || info.flags.contains(GUI_POPUPMENUMODE))
+        {
+            return desktop_owner(info.hwndMenuOwner).or_else(|| desktop_owner(info.hwndFocus));
+        }
+        None
+    }
+}
+
+pub fn foreground_is_desktop_context() -> bool {
+    foreground_desktop().is_some()
+}
+
+/// Show Desktop leaves some borderless HWNDs logically visible. If Explorer
+/// owns the interaction on the current monitor, the game must not hide the
+/// shell there; other monitors still use their actual z-order.
+pub fn desktop_interaction_on(screen: RECT) -> bool {
+    let Some(desktop) = foreground_desktop() else { return false; };
+    unsafe {
+        let mut bounds = RECT::default();
+        let mut point = POINT::default();
+        GetWindowRect(desktop, &mut bounds).is_ok() && covers(bounds, screen)
+            && GetCursorPos(&mut point).is_ok() && point_on_screen(point, screen)
+    }
 }
 
 /// The highest window in z-order that shows on `screen` and could be an app
@@ -91,12 +165,13 @@ fn top_window_on(screen: RECT) -> Option<HWND> {
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
         let own = GetCurrentProcessId();
-        let front = GetForegroundWindow();
+        let desktop = foreground_desktop();
         for hwnd in all {
             // Win+D can raise Explorer's desktop above a borderless game
             // without minimizing or hiding that game's native window.
             // Stop at the actual foreground desktop, not a background WorkerW.
-            if hwnd == front && is_wallpaper(hwnd)
+            if is_wallpaper(hwnd)
+                && (desktop == Some(hwnd) || FindWindowExW(Some(hwnd), None, windows::core::w!("SHELLDLL_DefView"), None).is_ok())
                 && !IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool()
                 && !is_cloaked(hwnd)
             {
@@ -117,7 +192,7 @@ fn top_window_on(screen: RECT) -> Option<HWND> {
             if GetWindowRect(hwnd, &mut rect).is_err() || !intersects(rect, screen) {
                 continue;
             }
-            if is_wallpaper(front) && foreground_desktop_covers(hwnd, screen) {
+            if desktop.is_some() && foreground_desktop_covers(hwnd, screen) {
                 return None;
             }
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
@@ -226,7 +301,7 @@ pub(super) fn fullscreen_owner_chain(mut hwnd: HWND, screen: RECT) -> bool {
 pub fn foreground_desktop_covers(hwnd: HWND, rect: RECT) -> bool {
     // SAFETY: Read-only z-order and geometry queries.
     unsafe {
-        let desktop = GetForegroundWindow();
+        let Some(desktop) = foreground_desktop() else { return false; };
         if hwnd == desktop || !is_wallpaper(desktop) || !IsWindowVisible(desktop).as_bool()
             || IsIconic(desktop).as_bool() || is_cloaked(desktop)
         {
@@ -411,6 +486,17 @@ fn fullscreen_geometry(outer: RECT, client: RECT, screen: RECT, style: u32) -> b
 
 #[cfg(test)]
 mod geometry_tests {
+    #[test]
+    fn shell_overlay_is_scoped_to_its_monitor() {
+        use super::{point_on_screen, POINT, RECT};
+        let left = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let right = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert!(point_on_screen(POINT { x: -1, y: 100 }, left));
+        assert!(!point_on_screen(POINT { x: -1, y: 100 }, right));
+        assert!(point_on_screen(POINT { x: 0, y: 100 }, right));
+        assert!(!point_on_screen(POINT { x: 0, y: 100 }, left));
+    }
+
     use super::*;
     const SCREEN: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
 

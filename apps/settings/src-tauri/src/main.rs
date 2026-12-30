@@ -570,7 +570,7 @@ fn main() {
             wallpapers::library::wallpaper_library,
             wallpapers::library::import_custom_wallpaper,
             wallpapers::library::remove_custom_wallpaper,
-            wallpapers::library::set_catalog_wallpaper_hidden,
+            wallpapers::library::remove_catalog_wallpaper,
             wallpapers::library::apply_custom_wallpaper,
             search::search_status,
             search::suspend_search_hotkey,

@@ -55,6 +55,7 @@ pub use topmost::{clear_topmost, is_topmost};
 pub use fullscreen::{
     align_borderless_game, display_is_fullscreen, foreground_desktop_covers,
     foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
+    foreground_is_desktop_context, desktop_interaction_on, start_shows_on, fullscreen_behind_start,
 };
 
 /// Game-library paths, including custom Rocket League installation locations.

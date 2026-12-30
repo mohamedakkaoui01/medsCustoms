@@ -9,7 +9,7 @@ import {
   loadWallpaperLibrary,
   importCustomWallpaper,
   removeCustomWallpaper,
-  hideCatalogWallpaper,
+  removeCatalogWallpaper,
   applyCustomWallpaper,
   type WallpaperLibrary,
   type WallpaperSlideshow,
@@ -17,29 +17,11 @@ import {
 } from "./config";
 import { WALLPAPERS } from "./wallpaper-catalog";
 
-// Stable preview crops, distributed by accumulated height rather than repeating
-// the same six-card sequence down every CSS column. No DOM measurements/listeners.
-const previewRatios = [4 / 3, 1, 16 / 9, 5 / 4, 16 / 10, 7 / 6];
-const wallpaperColumns: Array<
-  Array<(typeof WALLPAPERS)[number] & { ratio: number }>
-> = [[], [], [], []];
-const columnHeights = [0, 0, 0, 0];
-for (const [index, wallpaper] of WALLPAPERS.entries()) {
-  const ratio = previewRatios[index % previewRatios.length];
-  const column = columnHeights.indexOf(Math.min(...columnHeights));
-  wallpaperColumns[column].push({ ...wallpaper, ratio });
-  columnHeights[column] += 1 / ratio;
-}
-
 interface WallpaperTexts {
   wallpaperGalleryTitle: string;
-  wallpaperCustomTitle: string;
   wallpaperAdd: string;
   wallpaperRemove: string;
-  wallpaperRemoved: string;
-  wallpaperCustomEmpty: string;
   wallpaperManageError: string;
-  wallpaperRestore: string;
   wallpaperManageSlideshow: string;
   wallpaperApplyLabel: string;
   wallpaperApplying: string;
@@ -62,7 +44,7 @@ export function WallpaperGallery({
   texts: WallpaperTexts;
   onApplied: (preview: string) => void;
 }) {
-  const [library, setLibrary] = useState<WallpaperLibrary>({ custom: [], hidden: [] });
+  const [library, setLibrary] = useState<WallpaperLibrary>({ custom: [], deletedCatalog: [] });
   const [managing, setManaging] = useState(false);
   const [manageError, setManageError] = useState<string>();
   const [customSelected, setCustomSelected] = useState<string | null>(null);
@@ -310,104 +292,63 @@ export function WallpaperGallery({
           ) : null}
         </div>
       ) : null}
-      <div className="wallpaper-library">
-        <div className="wallpaper-library-heading">
-          <strong>{texts.wallpaperCustomTitle}</strong>
-          <button className="push push-primary" type="button" disabled={editingDisabled}
-            onClick={() => void manageLibrary(importCustomWallpaper)}>+ {texts.wallpaperAdd}</button>
-        </div>
+      <div className="wallpaper-gallery-toolbar">
+        <button className="push push-primary" type="button" disabled={editingDisabled}
+          onClick={() => void manageLibrary(importCustomWallpaper)}>+ {texts.wallpaperAdd}</button>
         {slideshow?.enabled ? <p className="row-hint">{texts.wallpaperManageSlideshow}</p> : null}
-        {library.custom.length === 0 ? <p className="row-hint">{texts.wallpaperCustomEmpty}</p> : null}
-        <div className="wallpaper-custom-grid">
-          {library.custom.map((item) => (
-            <div className="wallpaper-library-item" key={item.id}>
-              <button type="button" className="wallpaper-choice" aria-pressed={customSelected === item.id}
-                aria-label={texts.wallpaperApplyLabel.replace("{name}", item.name)}
-                disabled={managing || changing || pending !== null}
-                onClick={() => void chooseCustom(item.id, item.preview)}>
-                <span className="wallpaper-image" style={{ aspectRatio: 16 / 9 }}>
-                  <img src={item.preview} alt="" loading="lazy" decoding="async" />
-                  <span className="wallpaper-name">{item.name}</span>
+      </div>
+      {manageError ? <p className="wallpaper-status" role="alert">{texts.wallpaperManageError} {manageError}</p> : null}
+      <div className="wallpaper-grid">
+        {[
+          ...library.custom.map(({ id, name, preview }) => ({
+            key: `custom-${id}`, id: id as string | number, name, preview,
+            width: undefined, height: undefined,
+          })),
+          ...WALLPAPERS.filter(({ id }) => !library.deletedCatalog.includes(id))
+            .map(({ id, preview, width, height }) => ({
+              key: `catalog-${id}`, id: id as string | number,
+              name: texts.wallpaperNames[id - 1], preview, width, height,
+            })),
+        ].map(({ key, id, name, preview, width, height }) => {
+          const custom = typeof id === "string";
+          const active = custom ? customSelected === id : selected === id;
+          const applying = !custom && pending === id;
+          return (
+            <div className="wallpaper-library-item" key={key}>
+              <button type="button" className="wallpaper-choice"
+                data-wallpaper-id={custom ? undefined : id}
+                title={name}
+                aria-label={texts.wallpaperApplyLabel.replace("{name}", name)}
+                aria-pressed={active}
+                aria-busy={applying || undefined}
+                disabled={managing || pending !== null || changing}
+                onClick={() => typeof id === "string" ? chooseCustom(id, preview) : choose(id, preview)}>
+                <span className="wallpaper-image">
+                  <img src={preview} width={width} height={height} loading="lazy" decoding="async" alt="" />
+                  {applying ? <span className="wallpaper-pending" aria-hidden="true" /> : null}
+                  {active ? (
+                    <span className="wallpaper-check" aria-hidden="true">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="m4 8 2.5 2.5L12 5" />
+                      </svg>
+                    </span>
+                  ) : null}
+                  <span className="wallpaper-name" aria-hidden="true">{name}</span>
                 </span>
               </button>
               <button type="button" className="wallpaper-remove" disabled={editingDisabled}
-                aria-label={`${texts.wallpaperRemove}: ${item.name}`}
-                onClick={() => void manageLibrary(() => removeCustomWallpaper(item.id))}>×</button>
+                title={texts.wallpaperRemove}
+                aria-label={`${texts.wallpaperRemove}: ${name}`}
+                onClick={() => manageLibrary(() =>
+                  typeof id === "string" ? removeCustomWallpaper(id) : removeCatalogWallpaper(id))}>
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none"
+                  stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
             </div>
-          ))}
-        </div>
-        {library.hidden.length ? (
-          <details className="wallpaper-removed">
-            <summary>{texts.wallpaperRemoved} ({library.hidden.length})</summary>
-            {library.hidden.map((id) => (
-              <div className="wallpaper-library-heading" key={id}>
-                <span>{texts.wallpaperNames[id - 1]}</span>
-                <button className="push" type="button" disabled={editingDisabled}
-                  onClick={() => void manageLibrary(() => hideCatalogWallpaper(id, false))}>{texts.wallpaperRestore}</button>
-              </div>
-            ))}
-          </details>
-        ) : null}
-        {manageError ? <p className="wallpaper-status" role="alert">{texts.wallpaperManageError} {manageError}</p> : null}
-      </div>
-      <div className="wallpaper-grid">
-        {wallpaperColumns.map((column, index) => (
-          <div className="wallpaper-column" key={index}>
-            {column.filter(({ id }) => !library.hidden.includes(id)).map(({ id, preview, width, height, ratio }) => {
-              const name = texts.wallpaperNames[id - 1];
-              return (
-                <div className="wallpaper-library-item" key={id}>
-                <button
-                  type="button"
-                  className="wallpaper-choice"
-                  data-wallpaper-id={id}
-                  title={name}
-                  aria-label={texts.wallpaperApplyLabel.replace("{name}", name)}
-                  aria-pressed={selected === id}
-                  aria-busy={pending === id || undefined}
-                  disabled={managing || pending !== null || changing}
-                  onClick={() => choose(id, preview)}
-                >
-                  <span
-                    className="wallpaper-image"
-                    style={{ aspectRatio: ratio }}
-                  >
-                    <img
-                      src={preview}
-                      width={width}
-                      height={height}
-                      loading="lazy"
-                      decoding="async"
-                      alt=""
-                    />
-                    {pending === id ? (
-                      <span className="wallpaper-pending" aria-hidden="true" />
-                    ) : null}
-                    {selected === id ? (
-                      <span className="wallpaper-check" aria-hidden="true">
-                        <svg
-                          viewBox="0 0 16 16"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                        >
-                          <path d="m4 8 2.5 2.5L12 5" />
-                        </svg>
-                      </span>
-                    ) : null}
-                    <span className="wallpaper-name" aria-hidden="true">
-                      {name}
-                    </span>
-                  </span>
-                </button>
-                <button className="wallpaper-remove" type="button" disabled={editingDisabled}
-                  aria-label={`${texts.wallpaperRemove}: ${name}`}
-                  onClick={() => void manageLibrary(() => hideCatalogWallpaper(id, true))}>×</button>
-                </div>
-              );
-            })}
-          </div>
-        ))}
+          );
+        })}
       </div>
       {pending !== null || failed ? (
         <p className="wallpaper-status" role={failed ? "alert" : "status"}>

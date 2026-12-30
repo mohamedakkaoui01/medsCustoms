@@ -251,10 +251,11 @@ pub(super) fn is_start_window(window: HWND) -> bool {
 /// Whether Start is showing: its host exists and is not cloaked. For a
 /// check after a show or hide event was missed.
 pub(super) fn start_is_shown() -> bool {
-    let host = HWND(START.found.load(Ordering::Acquire) as *mut _);
+    let Some(host) = find(&START) else { return false; };
     // SAFETY: Read-only check of a window handle that may be stale.
     !host.is_invalid()
         && unsafe { IsWindow(Some(host)) }.as_bool()
+        && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(host) }.as_bool()
         && !crate::tracker::is_cloaked(host)
 }
 

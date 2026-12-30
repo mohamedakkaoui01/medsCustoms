@@ -1172,7 +1172,7 @@ impl App {
     pub(super) fn on_foreground_changed(&mut self) -> Result<()> {
         self.close_preview();
         let foreground = tracker::foreground_window();
-        let desktop = tracker::is_wallpaper(HWND(foreground as *mut _));
+        let desktop = tracker::foreground_is_desktop_context();
         medscustoms_shell::desktop_icons::foreground_changed(desktop);
         if desktop {
             // The foreground event can precede completion of Show Desktop.
@@ -1223,6 +1223,7 @@ impl App {
             return Ok(());
         }
         self.start_open = open;
+        self.update_fullscreen()?;
         if open
             && self.config.hides_automatically()
             && let Some(point) = launcher::start_point()

@@ -8,7 +8,7 @@ use medscustoms_core::{frame::DockEdge, layout::Rect, spring::Spring};
 use medscustoms_shell::{
     appbar::ABN_FULLSCREENAPP,
     system::{Monitor, monitor_at, monitor_rects, primary_monitor},
-    taskbar, tracker,
+    launcher, taskbar, tracker,
 };
 use windows::{
     Win32::{
@@ -191,7 +191,7 @@ impl App {
         let judged = smart_hide && !auto_hide;
         let front_rect = (judged && self.windows.iter().any(|window| window.hwnd == front))
             .then(|| tracker::visible_rect(front));
-        let desktop = judged && tracker::is_wallpaper(HWND(front as *mut _));
+        let desktop = judged && tracker::foreground_is_desktop_context();
         let launcher = judged && tracker::is_launcher(HWND(front as *mut _));
         let shown = if desktop {
             self.shown_windows()
@@ -218,7 +218,8 @@ impl App {
                 front_rect.and_then(|rect| app_overlap(mirror.screen, dock, rect))
             };
             let away = mirror.slide.target == 1.0;
-            let covered = !launcher && smart_covered(overlap, desktop, away);
+            let covered = !launcher && !tracker::start_shows_on(mirror.screen)
+                && !tracker::desktop_interaction_on(mirror.screen) && smart_covered(overlap, desktop, away);
             let hidden = mirror_hidden(
                 auto_hide,
                 smart_hide,
@@ -695,7 +696,7 @@ impl App {
                 });
                 // What shows of it: its invisible resize borders reaching
                 // into the dock must not hide it.
-                let desktop = tracker::is_wallpaper(HWND(front as *mut _));
+                let desktop = tracker::foreground_is_desktop_context();
                 let app_overlap = if desktop {
                     Some(desktop_overlap(dock, &self.shown_windows()))
                 } else {
@@ -707,6 +708,8 @@ impl App {
                 };
                 // The launcher shows the dock, whatever is behind it.
                 !tracker::is_launcher(HWND(front as *mut _))
+                    && !tracker::start_shows_on(stage.key.screen)
+                    && !tracker::desktop_interaction_on(stage.key.screen)
                     && smart_covered(app_overlap, desktop, self.smart_hidden)
             });
         if covered != self.smart_hidden {
@@ -771,6 +774,7 @@ impl App {
         let bar_display_fullscreen = fullscreen_on(monitor.screen);
         self.sync_desktop_corner_state(monitor, !bar_display_fullscreen);
         let mut needs_recheck = self.update_dock_mirrors_fullscreen(&fullscreen_on);
+        needs_recheck |= launcher::start_is_shown();
         let fullscreen = self.dock_monitor()
             .map_or(bar_display_fullscreen, |dock| fullscreen_on(dock.screen));
         if let Some(bar) = &mut self.menubar {
@@ -780,7 +784,8 @@ impl App {
                 .followed_display
                 .filter(|_| bar.mirrors_mut().next().is_some());
             // An auxiliary bar failure must not strand a hidden dock.
-            let visibility = bar.set_visible(!bar_display_fullscreen);
+            let visibility = bar.set_shell_visibility(&self.gfx, !bar_display_fullscreen,
+                tracker::start_shows_on(monitor.screen), tracker::fullscreen_behind_start(monitor.screen));
             if let Err(error) = &visibility {
                 needs_recheck = true;
                 crate::recovery::graphics_error(error);
@@ -802,13 +807,15 @@ impl App {
                     x: strip.left + (strip.right - strip.left) / 2,
                     y: strip.top + (strip.bottom - strip.top) / 2,
                 };
-                if monitor_at(center).is_some_and(|m| !fullscreen_on(m.screen)) {
+                if monitor_at(center).is_some_and(|m| !fullscreen_on(m.screen) && !tracker::start_shows_on(m.screen)) {
                     tracker::keep_below(front, strip);
                 }
             }
             // Intelligent hiding (issue #61): the same test as the dock's,
             // against the bar's strip.
             let covered = self.config.menu_bar_smart_hide
+                && !tracker::start_shows_on(monitor.screen)
+                && !tracker::desktop_interaction_on(monitor.screen)
                 && self.windows.iter().any(|window| window.hwnd == front)
                 && tracker::visible_rect(front)
                     .is_some_and(|rect| rects_overlap(bar.bounds(), rect));
@@ -827,7 +834,8 @@ impl App {
             for (display, mirror) in bar.mirrors_mut() {
                 let full = fullscreen_on(display);
                 needs_recheck |= full;
-                let visibility = mirror.set_visible(!full);
+                let visibility = mirror.set_shell_visibility(&self.gfx, !full,
+                    tracker::start_shows_on(display), tracker::fullscreen_behind_start(display));
                 if let Err(error) = &visibility {
                     needs_recheck = true;
                     crate::recovery::graphics_error(error);
@@ -838,7 +846,8 @@ impl App {
                 }
                 if let Err(error) = mirror.set_covered(
                     &self.gfx,
-                    front_rect.is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
+                    !tracker::start_shows_on(display) && !tracker::desktop_interaction_on(display)
+                        && front_rect.is_some_and(|rect| rects_overlap(mirror.bounds(), rect)),
                 ) {
                     medscustoms_shell::log::line(&format!("ocultación inteligente de otra barra: {error:#}"));
                 }
@@ -925,7 +934,7 @@ impl App {
         }
         let stage_fullscreen = self.stage.as_ref()
             .is_some_and(|stage| fullscreen_on(stage.key.screen));
-        self.sync_dock_reservation(stage_fullscreen);
+        self.sync_dock_reservation(stage_fullscreen || self.stage.as_ref().is_some_and(|stage| tracker::fullscreen_behind_start(stage.key.screen)));
         if !fullscreen && !needs_recheck && !bar_display_fullscreen {
             // SAFETY: This UI thread owns the timer.
             unsafe {
@@ -933,7 +942,7 @@ impl App {
             }
         }
         self.update_smart_hiding()?;
-        if tracker::is_wallpaper(HWND(front as *mut _)) {
+        if tracker::foreground_is_desktop_context() {
             self.settle_desktop_date();
         }
         if display_apps_changed {

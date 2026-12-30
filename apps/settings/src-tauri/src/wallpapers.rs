@@ -144,6 +144,7 @@ pub async fn apply_wallpaper(id: u8) -> Result<(), String> {
     let guard = ApplyGuard::acquire()?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        if !library::catalog_available(id)? { return Err("Wallpaper was removed.".into()); }
         let persistent = slideshow::gallery_dir()?;
         apply_at(
             id,

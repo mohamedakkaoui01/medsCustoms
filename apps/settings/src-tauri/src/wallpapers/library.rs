@@ -18,14 +18,15 @@ struct Entry {
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
     custom: Vec<Entry>,
-    hidden: Vec<u8>,
+    #[serde(default, alias = "hidden")]
+    deleted_catalog: Vec<u8>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Library {
     custom: Vec<Preview>,
-    hidden: Vec<u8>,
+    deleted_catalog: Vec<u8>,
 }
 
 #[derive(Serialize)]
@@ -62,8 +63,8 @@ fn read(root: &Path) -> Result<Index, String> {
             if bytes.len() > 256 * 1024 { return Err("Wallpaper library is too large".into()); }
             let index: Index = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             if index.custom.len() > MAX_CUSTOM || index.custom.iter().any(|entry| !valid_entry(entry))
-                || index.hidden.len() > catalog::all()?.len()
-                || index.hidden.iter().any(|id| catalog::entry(*id).is_err())
+                || index.deleted_catalog.len() > catalog::all()?.len()
+                || index.deleted_catalog.iter().any(|id| catalog::entry(*id).is_err())
             {
                 return Err("Invalid wallpaper library".into());
             }
@@ -105,7 +106,7 @@ fn view(root: &Path) -> Result<Library, String> {
             preview: format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(thumb)),
         })
     }).collect();
-    Ok(Library { custom, hidden: index.hidden })
+    Ok(Library { custom, deleted_catalog: index.deleted_catalog })
 }
 
 /// A native slideshow owns its source images until disabled. Editing while
@@ -186,7 +187,7 @@ pub async fn remove_custom_wallpaper(id: String) -> Result<Library, String> {
 }
 
 #[tauri::command]
-pub async fn set_catalog_wallpaper_hidden(id: u8, hidden: bool) -> Result<Library, String> {
+pub async fn remove_catalog_wallpaper(id: u8) -> Result<Library, String> {
     catalog::entry(id)?;
     let guard = ApplyGuard::acquire()?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -194,8 +195,7 @@ pub async fn set_catalog_wallpaper_hidden(id: u8, hidden: bool) -> Result<Librar
         editable()?;
         let root = root()?;
         let mut index = read(&root)?;
-        index.hidden.retain(|existing| *existing != id);
-        if hidden { index.hidden.push(id); }
+        if !index.deleted_catalog.contains(&id) { index.deleted_catalog.push(id); }
         persist(&root, &index)?;
         view(&root)
     }).await.map_err(|e| e.to_string())?
@@ -225,7 +225,7 @@ pub async fn apply_custom_wallpaper(id: String) -> Result<(), String> {
 pub(super) fn slideshow_items() -> Result<(Vec<u8>, Vec<PathBuf>), String> {
     let root = root()?;
     let index = read(&root)?;
-    Ok((index.hidden, index.custom.iter().map(|entry| image_path(&root, entry)).filter(|path| path.is_file()).collect()))
+    Ok((index.deleted_catalog, index.custom.iter().map(|entry| image_path(&root, entry)).filter(|path| path.is_file()).collect()))
 }
 
 pub(super) fn preserve_current(path: &Path) -> Result<PathBuf, String> {
@@ -258,5 +258,24 @@ mod tests {
         assert!(owns_custom(root, &root.join("Custom").join(format!("{id}.jpg"))));
         assert!(!owns_custom(root, &root.join("Custom").join(format!("{id}.exe"))));
         assert!(!owns_custom(root, &root.join(format!("{id}.jpg"))));
+    }
+}
+
+/// Bundled assets are immutable; a deletion is a permanent per-user
+/// exclusion, including direct apply and slideshow requests.
+pub(super) fn catalog_available(id: u8) -> Result<bool, String> {
+    Ok(!read(&root()?)?.deleted_catalog.contains(&id))
+}
+
+#[cfg(test)]
+mod deletion_tests {
+    use super::*;
+    #[test]
+    fn legacy_hidden_entries_migrate_to_permanent_deletions() {
+        let index: Index = serde_json::from_str(r#"{"custom":[],"hidden":[1,2]}"#).unwrap();
+        assert_eq!(index.deleted_catalog, vec![1, 2]);
+        let serialized = serde_json::to_string(&index).unwrap();
+        assert!(serialized.contains("deleted_catalog"));
+        assert!(!serialized.contains("hidden"));
     }
 }
